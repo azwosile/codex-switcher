@@ -1,6 +1,17 @@
 import { useCallback, useState, useRef, useEffect } from "react";
-import type { AccountResetCredits, AccountWithUsage } from "../types";
+import type {
+  AccountResetCredits,
+  AccountWithUsage,
+  DegradationCheckResult,
+} from "../types";
 import { invokeBackend } from "../lib/platform";
+import {
+  describeSafetyBufferingProbe,
+  describeWavProbe,
+  formatDegradationRelativeTime,
+  formatDegradationTooltip,
+  getDegradationBadgeMeta,
+} from "../lib/degradation";
 import { AccountUsageStats } from "./AccountUsageStats";
 import { ResetCreditsMenu } from "./ResetCreditsMenu";
 import { getResetCreditsDisplayCount, queueResetCreditsCheck } from "../lib/resetCredits";
@@ -26,6 +37,9 @@ interface AccountCardProps {
   autoWarmupManagedByAll?: boolean;
   autoWarmupLabel?: string;
   onToggleAutoWarmup?: () => void;
+  degradation?: DegradationCheckResult;
+  checkingDegradation?: boolean;
+  onCheckDegradation?: () => Promise<void>;
 }
 
 function formatLastRefresh(date: Date | null): string {
@@ -113,6 +127,9 @@ export function AccountCard({
   autoWarmupManagedByAll = false,
   autoWarmupLabel,
   onToggleAutoWarmup,
+  degradation,
+  checkingDegradation = false,
+  onCheckDegradation,
 }: AccountCardProps) {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [lastRefresh, setLastRefresh] = useState<Date | null>(
@@ -222,6 +239,8 @@ export function AccountCard({
   const subscriptionStatus = getSubscriptionStatus(account.subscription_expires_at);
   const compactResetCredits = !account.is_active;
   const hasResetCredits = getResetCreditsDisplayCount(resetCredits) > 0;
+  const degradationBadge = getDegradationBadgeMeta(degradation, checkingDegradation);
+  const canCheckDegradation = account.auth_mode === "chat_g_p_t" && Boolean(onCheckDegradation);
 
   const loadResetCredits = useCallback(async () => {
     const requestId = ++resetRequestSeq.current;
@@ -285,7 +304,9 @@ export function AccountCard({
     <div
       className={`relative rounded-xl border p-5 transition-all duration-200 ${
         account.is_active
-          ? "bg-white dark:bg-gray-900 border-emerald-400 shadow-sm"
+          ? degradation?.status === "degraded"
+            ? "bg-white dark:bg-gray-900 border-red-400 dark:border-red-500 shadow-sm ring-1 ring-red-200 dark:ring-red-900/40"
+            : "bg-white dark:bg-gray-900 border-emerald-400 shadow-sm"
           : "bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700 hover:border-gray-300 dark:hover:border-gray-600"
       }`}
     >
@@ -413,6 +434,43 @@ export function AccountCard({
         )}
       </div>
 
+      {/* Astra degradation check status */}
+      {(degradation || checkingDegradation) && (
+        <div
+          className={`mb-3 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+            degradation?.status === "degraded"
+              ? "border-red-200 bg-red-50/80 text-red-800 dark:border-red-800/80 dark:bg-red-950/30 dark:text-red-200"
+              : degradation?.status === "healthy"
+                ? "border-emerald-200/80 bg-emerald-50/60 text-emerald-800 dark:border-emerald-800/60 dark:bg-emerald-950/20 dark:text-emerald-200"
+                : degradation?.status === "error"
+                  ? "border-amber-200 bg-amber-50/70 text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/20 dark:text-amber-200"
+                  : "border-gray-200 bg-gray-50 text-gray-600 dark:border-gray-700 dark:bg-gray-800/60 dark:text-gray-300"
+          }`}
+          title={degradation ? formatDegradationTooltip(degradation) : "正在执行 Astra 降智检测..."}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium ${degradationBadge.badgeClassName}`}
+            >
+              <span className={`inline-block h-1.5 w-1.5 rounded-full ${degradationBadge.dotClassName}`} />
+              <span>{degradationBadge.label}</span>
+            </span>
+            {degradation && !checkingDegradation && (
+              <span className="text-[11px] opacity-75">
+                {formatDegradationRelativeTime(degradation.checkedAtMs)} · {(degradation.elapsedMs / 1000).toFixed(1)}s
+              </span>
+            )}
+          </div>
+          {degradation && !checkingDegradation && (
+            <div className="mt-1 truncate opacity-90">
+              {degradation.status === "error" || degradation.status === "unsupported"
+                ? degradation.summary
+                : `WAV: ${describeWavProbe(degradation)} · 安全缓冲: ${describeSafetyBufferingProbe(degradation)}`}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Actions */}
       <div className="flex gap-2 mt-3">
         {account.is_active ? (
@@ -455,6 +513,44 @@ export function AccountCard({
         >
           ⚡
         </button>
+        {canCheckDegradation && (
+          <button
+            onClick={() => {
+              void onCheckDegradation?.();
+            }}
+            disabled={checkingDegradation}
+            className={`px-2.5 py-2 text-xs font-medium rounded-lg transition-colors disabled:opacity-60 whitespace-nowrap ${
+              checkingDegradation
+                ? "bg-sky-100 dark:bg-sky-900/30 text-sky-600 dark:text-sky-300"
+                : degradation?.status === "degraded"
+                  ? "bg-red-50 dark:bg-red-900/30 hover:bg-red-100 dark:hover:bg-red-900/50 text-red-700 dark:text-red-300"
+                  : degradation?.status === "healthy"
+                    ? "bg-emerald-50 dark:bg-emerald-900/20 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300"
+                    : "bg-sky-50 dark:bg-sky-900/20 hover:bg-sky-100 dark:hover:bg-sky-900/40 text-sky-700 dark:text-sky-300"
+            }`}
+            title={
+              checkingDegradation
+                ? "正在检测 Astra 是否降智..."
+                : degradation
+                  ? `${formatDegradationTooltip(degradation)}\n\n点击重新检测`
+                  : "一键降智检测（0.2s 静音 WAV + 安全缓冲头/SSE）"
+            }
+          >
+            <span className="flex items-center gap-1">
+              <svg
+                className={`h-3.5 w-3.5 ${checkingDegradation ? "animate-spin" : ""}`}
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                aria-hidden="true"
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" d="M3 12h4l3-7 4 14 3-7h4" />
+              </svg>
+              <span>{checkingDegradation ? "检测中" : "测降智"}</span>
+            </span>
+          </button>
+        )}
         {onToggleAutoWarmup && (
           <button
             onClick={onToggleAutoWarmup}

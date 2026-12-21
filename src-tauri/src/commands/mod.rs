@@ -2,6 +2,7 @@
 
 pub mod account;
 pub mod account_stats;
+pub mod degradation;
 pub mod oauth;
 pub mod process;
 mod running_recovery;
@@ -15,6 +16,7 @@ mod windows_native;
 
 pub use account::*;
 pub use account_stats::*;
+pub use degradation::*;
 pub use oauth::*;
 pub use process::*;
 pub use session_recovery::*;

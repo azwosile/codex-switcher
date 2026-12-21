@@ -1,0 +1,60 @@
+name: Build Windows Custom MSI
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feat/astra-degradation-check
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Rust Cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run frontend typecheck, build, and tests
+        shell: pwsh
+        run: |
+          pnpm build
+          pnpm test
+
+      - name: Run Rust tests
+        shell: pwsh
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Windows MSI bundle
+        shell: pwsh
+        run: pnpm exec tauri build --bundles msi --target x86_64-pc-windows-msvc --config src-tauri/tauri.ci-unsigned.conf.json
+
+      - name: Upload Windows MSI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: codex-switcher-windows-msi
+          path: |
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
+            src-tauri/target/x86_64-pc-windows-msvc/release/codex-switcher.exe
+          if-no-files-found: error

@@ -10,13 +10,14 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 use tokio::runtime::Runtime;
 
 use crate::commands::{
-    add_account_from_auth_json_text, add_account_from_file, cancel_login, check_codex_processes,
-    complete_login, delete_account, export_accounts_full_encrypted_bytes,
-    export_accounts_slim_text, fetch_usage, get_account_usage_stats, get_active_account_info,
+    add_account_from_auth_json_text, add_account_from_file, cancel_login,
+    check_account_degradation_web, check_codex_processes, complete_login, delete_account,
+    export_accounts_full_encrypted_bytes, export_accounts_slim_text, fetch_usage,
+    get_account_usage_stats, get_active_account_info, get_degradation_monitor_state,
     get_masked_account_ids, import_accounts_full_encrypted_bytes, import_accounts_slim_text,
     kill_codex_processes, list_accounts, refresh_account_metadata, refresh_all_accounts_usage,
-    rename_account, set_masked_account_ids, start_login, switch_account, warmup_account,
-    warmup_all_accounts,
+    rename_account, set_degradation_auto_check_web, set_masked_account_ids, start_login,
+    switch_account, warmup_account, warmup_all_accounts,
 };
 
 #[derive(Debug, Deserialize)]
@@ -70,6 +71,21 @@ struct UploadAuthJsonArgs {
 struct UploadEncryptedArgs {
     #[serde(alias = "contents_base64")]
     contents_base64: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OptionalAccountIdArgs {
+    #[serde(alias = "account_id")]
+    account_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DegradationAutoCheckArgs {
+    enabled: bool,
+    #[serde(alias = "interval_minutes")]
+    interval_minutes: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -163,6 +179,15 @@ async fn invoke_web_command(command: &str, payload: Value) -> Result<Value, Stri
             to_json(warmup_account(args.account_id).await?)
         }
         "warmup_all_accounts" => to_json(warmup_all_accounts().await?),
+        "check_account_degradation" => {
+            let args: OptionalAccountIdArgs = parse_args(payload)?;
+            to_json(check_account_degradation_web(args.account_id).await?)
+        }
+        "get_degradation_monitor_state" => to_json(get_degradation_monitor_state()?),
+        "set_degradation_auto_check" => {
+            let args: DegradationAutoCheckArgs = parse_args(payload)?;
+            to_json(set_degradation_auto_check_web(args.enabled, args.interval_minutes)?)
+        }
         "switch_account" => {
             let args: AccountIdArgs = parse_args(payload)?;
             to_json(switch_account(args.account_id).await?)

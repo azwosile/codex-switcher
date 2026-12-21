@@ -18,6 +18,9 @@ interface SettingsModalProps {
   onClosePreferenceChange: (value: CodexClosePreference) => void;
   autoResumeSessions: boolean;
   onAutoResumeSessionsChange: (value: boolean) => void;
+  autoDegradationCheck: boolean;
+  autoDegradationIntervalMinutes: number;
+  onAutoDegradationCheckChange: (value: boolean) => void;
   onClose: () => void;
 }
 
@@ -28,6 +31,9 @@ export function SettingsModal({
   onClosePreferenceChange,
   autoResumeSessions,
   onAutoResumeSessionsChange,
+  autoDegradationCheck,
+  autoDegradationIntervalMinutes,
+  onAutoDegradationCheckChange,
   onClose,
 }: SettingsModalProps) {
   const [displaySettings, setDisplaySettings] = useState<DisplaySettings | null>(null);
@@ -200,6 +206,19 @@ export function SettingsModal({
           </label>
           <p className="text-sm text-gray-500 dark:text-gray-400">
             With desktop reopening enabled, continue recent quota-stopped conversations after switching. On macOS, also continue running chats interrupted by the restart. Finished chats and chats waiting for input are left alone. Switcher checks that each continuation starts.
+          </p>
+          <div className="border-t border-gray-100 dark:border-gray-800" />
+          <label className="flex items-center gap-2 text-sm font-medium text-gray-900 dark:text-gray-100">
+            <input
+              type="checkbox"
+              checked={autoDegradationCheck}
+              onChange={(event) => onAutoDegradationCheckChange(event.target.checked)}
+              className="h-4 w-4 accent-emerald-600"
+            />
+            每 {autoDegradationIntervalMinutes} 分钟自动检测当前账号是否降智
+          </label>
+          <p className="text-sm text-gray-500 dark:text-gray-400">
+            自动对当前激活账号执行两项探测（0.2s 静音 WAV 音频输入 + 上游 x-codex-safety-buffering 响应头与 SSE 首帧 safety_buffering 字段）。发现降智时弹出醒目警告并标红状态，不强行切号。
           </p>
         </div>
         <div className="flex justify-end p-5 border-t border-gray-100 dark:border-gray-800">

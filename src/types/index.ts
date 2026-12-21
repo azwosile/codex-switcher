@@ -122,3 +122,31 @@ export interface ImportAccountsSummary {
   imported_count: number;
   skipped_count: number;
 }
+
+export type DegradationStatus = "healthy" | "degraded" | "error" | "unsupported";
+
+export interface DegradationCheckResult {
+  accountId: string;
+  accountName: string;
+  status: DegradationStatus;
+  checkedAtMs: number;
+  elapsedMs: number;
+  model: string;
+  wavHttpStatus: number | null;
+  audioSupported: boolean | null;
+  wavError: string | null;
+  safetyBufferingHeaderEnabled: boolean | null;
+  safetyBufferingFasterModel: string | null;
+  sseHasSafetyBuffering: boolean | null;
+  sseSafetyBufferingValue: boolean | null;
+  activeLimit: string | null;
+  responseModel: string | null;
+  summary: string;
+  error: string | null;
+}
+
+export interface DegradationMonitorState {
+  autoCheckEnabled: boolean;
+  intervalMinutes: number;
+  results: Record<string, DegradationCheckResult>;
+}

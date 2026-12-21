@@ -8,7 +8,29 @@ import { finishForceClose, type DesktopReopenPreference } from "./lib/desktopReo
 import type { CodexClosePreference } from "./lib/codexClosePreference";
 import { useForceCloseCodexProcesses } from "./hooks/useForceCloseCodexProcesses";
 import { AccountCard, AddAccountModal, UpdateChecker, WindowResizeBorders } from "./components";
-import type { AccountWithUsage, CodexProcessInfo, DockDisplayMode, UsageInfo } from "./types";
+import type {
+  AccountWithUsage,
+  CodexProcessInfo,
+  DegradationCheckResult,
+  DegradationMonitorState,
+  DockDisplayMode,
+  UsageInfo,
+} from "./types";
+import {
+  DEFAULT_DEGRADATION_INTERVAL_MINUTES,
+  DEGRADATION_ALERT_EVENT,
+  DEGRADATION_CHECK_FINISHED_EVENT,
+  DEGRADATION_CHECK_STARTED_EVENT,
+  DEGRADATION_STATE_CHANGED_EVENT,
+  INITIAL_DEGRADATION_MONITOR_STATE,
+  describeSafetyBufferingProbe,
+  describeWavProbe,
+  formatDegradationClockTime,
+  formatDegradationTooltip,
+  type DegradationAlertPayload,
+  type DegradationCheckFinishedPayload,
+  type DegradationCheckStartedPayload,
+} from "./lib/degradation";
 import {
   exportFullBackupFile,
   importFullBackupFile,
@@ -263,6 +285,14 @@ function App() {
   const [isActionsMenuOpen, setIsActionsMenuOpen] = useState(false);
   const [isNavMenuOpen, setIsNavMenuOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [degradationState, setDegradationState] = useState<DegradationMonitorState>(
+    INITIAL_DEGRADATION_MONITOR_STATE
+  );
+  const [checkingDegradationIds, setCheckingDegradationIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [dismissedDegradedAlertKey, setDismissedDegradedAlertKey] = useState<string | null>(null);
+  const [isUpdatingAutoDegradation, setIsUpdatingAutoDegradation] = useState(false);
   const [autoResumeSessions, setAutoResumeSessions] = useState(() => readAutoResumeSessions());
   const [recoveryState, setRecoveryState] = useState<RecoveryState | null>(null);
   const [isCompletingForceClose, setIsCompletingForceClose] = useState(false);
@@ -644,6 +674,110 @@ function App() {
     setWarmupToast({ message, isError });
     toastTimerRef.current = setTimeout(() => setWarmupToast(null), isError ? 10000 : 2500);
   }, []);
+
+  // Load persisted Astra degradation monitor state & subscribe to native scheduler events
+  useEffect(() => {
+    let active = true;
+    void invokeBackend<DegradationMonitorState>("get_degradation_monitor_state")
+      .then((state) => {
+        if (active && state) {
+          setDegradationState(state);
+        }
+      })
+      .catch((err) => console.error("Failed to load degradation monitor state:", err));
+
+    if (!isTauriRuntime()) {
+      return () => {
+        active = false;
+      };
+    }
+
+    let unlistenStarted: (() => void) | undefined;
+    let unlistenFinished: (() => void) | undefined;
+    let unlistenAlert: (() => void) | undefined;
+    let unlistenState: (() => void) | undefined;
+
+    void import("@tauri-apps/api/event")
+      .then(async ({ listen }) => {
+        const stopStarted = await listen<DegradationCheckStartedPayload>(
+          DEGRADATION_CHECK_STARTED_EVENT,
+          ({ payload }) => {
+            if (!payload?.accountId) return;
+            setCheckingDegradationIds((prev) => {
+              const next = new Set(prev);
+              next.add(payload.accountId);
+              return next;
+            });
+          }
+        );
+        const stopFinished = await listen<DegradationCheckFinishedPayload>(
+          DEGRADATION_CHECK_FINISHED_EVENT,
+          ({ payload }) => {
+            const result = payload?.result;
+            if (!result?.accountId) return;
+            setCheckingDegradationIds((prev) => {
+              if (!prev.has(result.accountId)) return prev;
+              const next = new Set(prev);
+              next.delete(result.accountId);
+              return next;
+            });
+            setDegradationState((prev) => ({
+              ...prev,
+              results: {
+                ...prev.results,
+                [result.accountId]: result,
+              },
+            }));
+            if (result.status === "degraded") {
+              setDismissedDegradedAlertKey(null);
+            }
+          }
+        );
+        const stopAlert = await listen<DegradationAlertPayload>(
+          DEGRADATION_ALERT_EVENT,
+          ({ payload }) => {
+            const result = payload?.result;
+            if (!result) return;
+            setDismissedDegradedAlertKey(null);
+            if (payload.trigger === "auto") {
+              showWarmupToast(
+                `⚠ 自动检测发现「${result.accountName}」疑似降智：${result.summary}`,
+                true
+              );
+            }
+          }
+        );
+        const stopState = await listen<DegradationMonitorState>(
+          DEGRADATION_STATE_CHANGED_EVENT,
+          ({ payload }) => {
+            if (payload && typeof payload.autoCheckEnabled === "boolean") {
+              setDegradationState(payload);
+            }
+          }
+        );
+
+        if (!active) {
+          stopStarted();
+          stopFinished();
+          stopAlert();
+          stopState();
+        } else {
+          unlistenStarted = stopStarted;
+          unlistenFinished = stopFinished;
+          unlistenAlert = stopAlert;
+          unlistenState = stopState;
+        }
+      })
+      .catch((err) => console.error("Failed to listen for degradation events:", err));
+
+    return () => {
+      active = false;
+      unlistenStarted?.();
+      unlistenFinished?.();
+      unlistenAlert?.();
+      unlistenState?.();
+    };
+  }, [showWarmupToast]);
 
   const formatWarmupError = useCallback((err: unknown) => {
     if (!err) return "Unknown error";
@@ -1366,7 +1500,130 @@ function App() {
     }
   };
 
+  const handleCheckDegradation = useCallback(
+    async (accountId?: string) => {
+      const target = accountId
+        ? accountsRef.current.find((item) => item.id === accountId)
+        : accountsRef.current.find((item) => item.is_active);
+
+      if (!target) {
+        showWarmupToast("当前没有可检测的激活账号。", true);
+        return;
+      }
+
+      if (checkingDegradationIds.has(target.id)) {
+        return;
+      }
+
+      setCheckingDegradationIds((prev) => {
+        const next = new Set(prev);
+        next.add(target.id);
+        return next;
+      });
+
+      try {
+        const result = await invokeBackend<DegradationCheckResult>(
+          "check_account_degradation",
+          { accountId: target.id }
+        );
+        setDegradationState((prev) => ({
+          ...prev,
+          results: {
+            ...prev.results,
+            [result.accountId]: result,
+          },
+        }));
+        if (result.status === "degraded") {
+          setDismissedDegradedAlertKey(null);
+          showWarmupToast(`⚠ ${result.accountName} 疑似降智：${result.summary}`, true);
+        } else if (result.status === "healthy") {
+          showWarmupToast(`✓ ${result.accountName} 满血正常（${(result.elapsedMs / 1000).toFixed(1)}s）`);
+        } else {
+          showWarmupToast(`${result.accountName}：${result.summary}`, true);
+        }
+      } catch (err) {
+        console.error("Failed to check Astra degradation:", err);
+        showWarmupToast(`降智检测失败: ${formatWarmupError(err)}`, true);
+      } finally {
+        setCheckingDegradationIds((prev) => {
+          if (!prev.has(target.id)) return prev;
+          const next = new Set(prev);
+          next.delete(target.id);
+          return next;
+        });
+      }
+    },
+    [checkingDegradationIds, formatWarmupError, showWarmupToast]
+  );
+
+  const handleSetAutoDegradationCheck = useCallback(
+    async (enabled: boolean) => {
+      if (isUpdatingAutoDegradation) return;
+      try {
+        setIsUpdatingAutoDegradation(true);
+        const updated = await invokeBackend<DegradationMonitorState>(
+          "set_degradation_auto_check",
+          {
+            enabled,
+            intervalMinutes:
+              degradationState.intervalMinutes || DEFAULT_DEGRADATION_INTERVAL_MINUTES,
+          }
+        );
+        setDegradationState(updated);
+        showWarmupToast(
+          updated.autoCheckEnabled
+            ? `已开启自动降智检测（每 ${updated.intervalMinutes} 分钟测当前号）`
+            : "已关闭自动降智检测"
+        );
+      } catch (err) {
+        console.error("Failed to update auto degradation check:", err);
+        showWarmupToast(`更新自动检测开关失败: ${formatWarmupError(err)}`, true);
+      } finally {
+        setIsUpdatingAutoDegradation(false);
+      }
+    },
+    [
+      degradationState.intervalMinutes,
+      formatWarmupError,
+      isUpdatingAutoDegradation,
+      showWarmupToast,
+    ]
+  );
+
+  // Web-mode fallback timer (desktop uses native Rust background scheduler in degradation_monitor.rs)
+  useEffect(() => {
+    if (isTauriRuntime() || !degradationState.autoCheckEnabled) return;
+    const intervalMs =
+      (degradationState.intervalMinutes || DEFAULT_DEGRADATION_INTERVAL_MINUTES) * 60 * 1000;
+    const timer = window.setInterval(() => {
+      const currentActive = accountsRef.current.find((a) => a.is_active);
+      if (!currentActive || currentActive.auth_mode !== "chat_g_p_t") return;
+      const last = degradationState.results[currentActive.id];
+      if (!last || Date.now() - last.checkedAtMs >= intervalMs) {
+        void handleCheckDegradation(currentActive.id);
+      }
+    }, 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [
+    degradationState.autoCheckEnabled,
+    degradationState.intervalMinutes,
+    degradationState.results,
+    handleCheckDegradation,
+  ]);
+
   const activeAccount = accounts.find((a) => a.is_active);
+  const activeDegradation = activeAccount
+    ? degradationState.results[activeAccount.id]
+    : undefined;
+  const isCheckingActiveDegradation = activeAccount
+    ? checkingDegradationIds.has(activeAccount.id)
+    : false;
+  const activeDegradedAlertKey =
+    activeDegradation && activeDegradation.status === "degraded"
+      ? `${activeDegradation.accountId}:${activeDegradation.checkedAtMs}`
+      : null;
+  const showActiveDegradedBanner =
+    activeDegradedAlertKey !== null && dismissedDegradedAlertKey !== activeDegradedAlertKey;
   const otherAccounts = accounts.filter((a) => !a.is_active);
   const hasRunningProcesses = processInfo && processInfo.count > 0;
   const pendingSwitchAccount = useMemo(
@@ -1632,6 +1889,79 @@ function App() {
               >
                 <span className={isWarmingAll ? "animate-pulse" : ""}>⚡</span>
               </button>
+              <button
+                onClick={() => void handleCheckDegradation()}
+                disabled={
+                  isCheckingActiveDegradation ||
+                  !activeAccount ||
+                  activeAccount.auth_mode !== "chat_g_p_t"
+                }
+                className={`flex h-10 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors disabled:opacity-50 shrink-0 whitespace-nowrap ${
+                  isCheckingActiveDegradation
+                    ? "border-sky-200 bg-sky-100 text-sky-700 dark:border-sky-800 dark:bg-sky-900/30 dark:text-sky-300"
+                    : activeDegradation?.status === "degraded"
+                      ? "border-red-300 bg-red-50 text-red-700 hover:bg-red-100 dark:border-red-800 dark:bg-red-900/30 dark:text-red-300 dark:hover:bg-red-900/50"
+                      : activeDegradation?.status === "healthy"
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-900/25 dark:text-emerald-300 dark:hover:bg-emerald-900/40"
+                        : "border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-900/20 dark:text-sky-300 dark:hover:bg-sky-900/40"
+                }`}
+                title={
+                  isCheckingActiveDegradation
+                    ? "正在检测当前账号 Astra 是否降智..."
+                    : activeDegradation
+                      ? `${formatDegradationTooltip(activeDegradation)}\n\n点击立即重新检测当前激活账号`
+                      : "一键检测当前激活账号是否降智（0.2s 静音 WAV + 安全缓冲头/SSE）"
+                }
+              >
+                <span
+                  className={`inline-block h-2 w-2 rounded-full ${
+                    isCheckingActiveDegradation
+                      ? "bg-sky-500 animate-ping"
+                      : activeDegradation?.status === "degraded"
+                        ? "bg-red-500 animate-pulse"
+                        : activeDegradation?.status === "healthy"
+                          ? "bg-emerald-500"
+                          : activeDegradation?.status === "error"
+                            ? "bg-amber-500"
+                            : "bg-sky-500"
+                  }`}
+                />
+                <span>
+                  {isCheckingActiveDegradation
+                    ? "检测中…"
+                    : activeDegradation?.status === "degraded"
+                      ? "已降智 · 重测"
+                      : "降智检测"}
+                </span>
+              </button>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={degradationState.autoCheckEnabled}
+                onClick={() => void handleSetAutoDegradationCheck(!degradationState.autoCheckEnabled)}
+                disabled={isUpdatingAutoDegradation}
+                className={`flex h-10 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors disabled:opacity-50 shrink-0 whitespace-nowrap ${
+                  degradationState.autoCheckEnabled
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300 dark:hover:bg-emerald-900/45"
+                    : "border-gray-200 bg-gray-100 text-gray-600 hover:bg-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
+                }`}
+                title={`每 ${degradationState.intervalMinutes} 分钟自动检测当前激活账号（静音 WAV + 安全缓冲头/SSE），检测到降智弹出告警且不强行切号`}
+              >
+                <span
+                  className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
+                    degradationState.autoCheckEnabled
+                      ? "bg-emerald-500"
+                      : "bg-gray-300 dark:bg-gray-600"
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform ${
+                      degradationState.autoCheckEnabled ? "translate-x-3.5" : "translate-x-0.5"
+                    }`}
+                  />
+                </span>
+                <span>{degradationState.intervalMinutes}m自动</span>
+              </button>
               {isAccountSearchEnabled && (
                 <button
                   onClick={() => {
@@ -1864,6 +2194,47 @@ function App() {
         {recoveryState && (
           <SessionRecoveryPanel state={recoveryState} onDismiss={() => setRecoveryState(null)} />
         )}
+        {showActiveDegradedBanner && activeAccount && activeDegradation && (
+          <div
+            role="alert"
+            className="mb-4 rounded-xl border border-red-300 bg-red-50 p-4 text-red-900 shadow-sm dark:border-red-800 dark:bg-red-950/40 dark:text-red-100"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex items-center gap-2 text-sm font-semibold text-red-700 dark:text-red-300">
+                  <span className="inline-block h-2.5 w-2.5 rounded-full bg-red-500 animate-pulse" />
+                  <span>检测到当前账号疑似降智：{activeAccount.name}</span>
+                  <span className="text-xs font-normal opacity-80">
+                    ({formatDegradationClockTime(activeDegradation.checkedAtMs)})
+                  </span>
+                </div>
+                <p className="text-xs text-red-800/90 dark:text-red-200/90">
+                  ① 静音 WAV：{describeWavProbe(activeDegradation)} · ② 安全缓冲：{describeSafetyBufferingProbe(activeDegradation)}
+                </p>
+                <p className="text-xs text-red-700/80 dark:text-red-300/80">
+                  本次仅告警提示，未自动切号以免打断运行中的 Codex 任务。建议确认后手动切换到其他满血账号。
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleCheckDegradation(activeAccount.id)}
+                  disabled={isCheckingActiveDegradation}
+                  className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-medium text-red-700 transition-colors hover:bg-red-100 disabled:opacity-50 dark:border-red-700 dark:bg-red-900/30 dark:text-red-200 dark:hover:bg-red-900/60"
+                >
+                  {isCheckingActiveDegradation ? "重测中…" : "重新检测"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDismissedDegradedAlertKey(activeDegradedAlertKey)}
+                  className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-red-700/80 transition-colors hover:bg-red-100 dark:text-red-300/80 dark:hover:bg-red-900/40"
+                >
+                  忽略
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {loading && accounts.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-20">
             <div className="animate-spin h-10 w-10 border-2 border-gray-900 dark:border-gray-100 border-t-transparent rounded-full mb-4"></div>
@@ -1989,6 +2360,9 @@ function App() {
                       autoWarmupRunningIds.has(activeAccount.id)
                     )}
                     onToggleAutoWarmup={() => toggleAutoWarmupAccount(activeAccount.id)}
+                    degradation={degradationState.results[activeAccount.id]}
+                    checkingDegradation={checkingDegradationIds.has(activeAccount.id)}
+                    onCheckDegradation={() => handleCheckDegradation(activeAccount.id)}
                   />
                 </section>
               )}
@@ -2086,6 +2460,9 @@ function App() {
                         autoWarmupRunningIds.has(account.id)
                       )}
                       onToggleAutoWarmup={() => toggleAutoWarmupAccount(account.id)}
+                      degradation={degradationState.results[account.id]}
+                      checkingDegradation={checkingDegradationIds.has(account.id)}
+                      onCheckDegradation={() => handleCheckDegradation(account.id)}
                     />
                   ))}
                 </div>
@@ -2130,6 +2507,11 @@ function App() {
           onClosePreferenceChange={saveCodexClosePreference}
           autoResumeSessions={autoResumeSessions}
           onAutoResumeSessionsChange={saveAutoResumeSessions}
+          autoDegradationCheck={degradationState.autoCheckEnabled}
+          autoDegradationIntervalMinutes={degradationState.intervalMinutes}
+          onAutoDegradationCheckChange={(enabled) => {
+            void handleSetAutoDegradationCheck(enabled);
+          }}
           onClose={() => setIsSettingsOpen(false)}
         />
       )}
