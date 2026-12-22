@@ -14,9 +14,11 @@ use crate::commands::{
     check_account_degradation_web, check_codex_processes, complete_login, delete_account,
     export_accounts_full_encrypted_bytes, export_accounts_slim_text, fetch_usage,
     get_account_usage_stats, get_active_account_info, get_degradation_monitor_state,
-    get_masked_account_ids, import_accounts_full_encrypted_bytes, import_accounts_slim_text,
+    get_masked_account_ids, get_quiet_polling_mode, import_accounts_full_encrypted_bytes,
+    import_accounts_slim_text,
     kill_codex_processes, list_accounts, refresh_account_metadata, refresh_all_accounts_usage,
-    rename_account, set_degradation_auto_check_web, set_masked_account_ids, start_login,
+    rename_account, set_degradation_auto_check_web, set_masked_account_ids,
+    set_quiet_polling_mode_web, start_login,
     switch_account, warmup_account, warmup_all_accounts,
 };
 
@@ -86,6 +88,11 @@ struct DegradationAutoCheckArgs {
     enabled: bool,
     #[serde(alias = "interval_minutes")]
     interval_minutes: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct QuietPollingArgs {
+    enabled: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -187,6 +194,11 @@ async fn invoke_web_command(command: &str, payload: Value) -> Result<Value, Stri
         "set_degradation_auto_check" => {
             let args: DegradationAutoCheckArgs = parse_args(payload)?;
             to_json(set_degradation_auto_check_web(args.enabled, args.interval_minutes)?)
+        }
+        "get_quiet_polling_mode" => to_json(get_quiet_polling_mode()?),
+        "set_quiet_polling_mode" => {
+            let args: QuietPollingArgs = parse_args(payload)?;
+            to_json(set_quiet_polling_mode_web(args.enabled)?)
         }
         "switch_account" => {
             let args: AccountIdArgs = parse_args(payload)?;

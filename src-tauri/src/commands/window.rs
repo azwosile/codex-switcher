@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use crate::{
     auth::{load_app_settings, save_app_settings},
@@ -193,6 +193,28 @@ pub fn complete_close_behavior(
 #[tauri::command]
 pub fn ack_close_behavior_prompt(request_id: u64) {
     CLOSE_BEHAVIOR_PROMPT_ACKED.fetch_max(request_id, Ordering::SeqCst);
+}
+
+pub fn set_quiet_polling_mode_web(enabled: bool) -> Result<bool, String> {
+    let mut settings = load_app_settings().map_err(|error| error.to_string())?;
+    settings.quiet_active_only_polling = enabled;
+    save_app_settings(&settings).map_err(|error| error.to_string())?;
+    Ok(settings.quiet_active_only_polling)
+}
+
+#[tauri::command]
+pub fn get_quiet_polling_mode() -> Result<bool, String> {
+    let settings = load_app_settings().map_err(|error| error.to_string())?;
+    Ok(settings.quiet_active_only_polling)
+}
+
+#[tauri::command]
+pub fn set_quiet_polling_mode(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let updated = set_quiet_polling_mode_web(enabled)?;
+    if let Err(error) = app.emit("app-settings-changed", ()) {
+        eprintln!("Failed to notify quiet polling change: {error}");
+    }
+    Ok(updated)
 }
 
 pub fn should_prompt_for_close_behavior() -> bool {

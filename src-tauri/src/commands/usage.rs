@@ -103,10 +103,21 @@ pub async fn refresh_account_metadata(account_id: String) -> Result<AccountInfo,
     Ok(info)
 }
 
-/// Refresh usage info for all accounts
+/// Refresh usage info for all accounts (or active-only when quiet polling mode is enabled)
 #[tauri::command]
 pub async fn refresh_all_accounts_usage() -> Result<Vec<UsageInfo>, String> {
     let store = load_accounts().map_err(|e| e.to_string())?;
+    let quiet_only = crate::auth::load_app_settings()
+        .unwrap_or_default()
+        .quiet_active_only_polling;
+    if quiet_only {
+        let active_accounts: Vec<_> = store
+            .accounts
+            .into_iter()
+            .filter(|account| store.active_account_id.as_deref() == Some(account.id.as_str()))
+            .collect();
+        return Ok(refresh_all_usage(&active_accounts).await);
+    }
     Ok(refresh_all_usage(&store.accounts).await)
 }
 

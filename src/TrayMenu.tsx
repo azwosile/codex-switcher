@@ -1,6 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AccountInfo, AccountUsageStats, DockDisplayMode, UsageInfo } from "./types";
 import { invokeBackend, isTauriRuntime } from "./lib/platform";
+import {
+  readQuietPollingFallback,
+  selectAccountsForPolling,
+  writeQuietPollingFallback,
+} from "./lib/quietPolling";
 import {
   applyTheme,
   syncThemeFromStorage,
@@ -16,6 +21,7 @@ import {
 const TRAY_REFRESH_EVENT = "tray-refresh";
 const ACCOUNTS_CHANGED_EVENT = "accounts-changed";
 const SWITCH_ACCOUNT_BLOCKED_EVENT = "switch-account-blocked";
+const APP_SETTINGS_CHANGED_EVENT = "app-settings-changed";
 // Mirrors the backend guard message in process.rs (ensure_codex_not_running).
 const CODEX_RUNNING_PREFIX = "Cannot switch accounts while";
 
@@ -134,11 +140,27 @@ function TrayMenu() {
   const [refreshing, setRefreshing] = useState(false);
   const [autoWarmupAllEnabled, setAutoWarmupAllEnabled] = useState(readAutoWarmupAllEnabled);
   const [dockDisplayMode, setDockDisplayMode] = useState<DockDisplayMode | null>(null);
+  const quietActiveOnlyRef = useRef<boolean>(readQuietPollingFallback());
 
-  // Fetch each account's rate-limit usage in parallel; rows fill in as they land.
-  const loadUsage = useCallback(async (list: AccountInfo[]) => {
+  const loadQuietPollingMode = useCallback(async () => {
+    try {
+      const enabled = await invokeBackend<boolean>("get_quiet_polling_mode");
+      if (typeof enabled === "boolean") {
+        quietActiveOnlyRef.current = enabled;
+        writeQuietPollingFallback(enabled);
+        return enabled;
+      }
+    } catch {
+      // Keep the safe local fallback when backend settings are unavailable.
+    }
+    return quietActiveOnlyRef.current;
+  }, []);
+
+  // Fetch rate-limit usage for polled targets (active-only when quiet mode is enabled).
+  const loadUsage = useCallback(async (list: AccountInfo[], quietOnly: boolean) => {
+    const targets = selectAccountsForPolling(list, quietOnly);
     await Promise.all(
-      list.map(async (account) => {
+      targets.map(async (account) => {
         try {
           const usage = await invokeBackend<UsageInfo>("get_usage", {
             accountId: account.id,
@@ -221,34 +243,40 @@ function TrayMenu() {
   const load = useCallback(async () => {
     try {
       void loadDockDisplayMode();
-      const list = await invokeBackend<AccountInfo[]>("list_accounts");
+      const [quietOnly, list] = await Promise.all([
+        loadQuietPollingMode(),
+        invokeBackend<AccountInfo[]>("list_accounts"),
+      ]);
       setAccounts(list);
       setUsageById((prev) => retainUsageForAccounts(prev, list));
       setError(null);
-      void loadUsage(list); // Don't block the list render on the usage calls.
+      void loadUsage(list, quietOnly); // Don't block the list render on the usage calls.
       void loadActiveStats(list);
     } catch (err) {
       setError(formatError(err));
     } finally {
       setLoading(false);
     }
-  }, [loadActiveStats, loadDockDisplayMode, loadUsage]);
+  }, [loadActiveStats, loadDockDisplayMode, loadQuietPollingMode, loadUsage]);
 
   // Manual refresh: re-pull accounts and actively fetch fresh usage once.
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      const list = await invokeBackend<AccountInfo[]>("list_accounts");
+      const [quietOnly, list] = await Promise.all([
+        loadQuietPollingMode(),
+        invokeBackend<AccountInfo[]>("list_accounts"),
+      ]);
       setAccounts(list);
       setUsageById((prev) => retainUsageForAccounts(prev, list));
       setError(null);
-      await Promise.all([loadUsage(list), loadActiveStats(list)]);
+      await Promise.all([loadUsage(list, quietOnly), loadActiveStats(list)]);
     } catch (err) {
       setError(formatError(err));
     } finally {
       setRefreshing(false);
     }
-  }, [loadActiveStats, loadUsage]);
+  }, [loadActiveStats, loadQuietPollingMode, loadUsage]);
 
   const handleAutoWarmupToggle = useCallback(async () => {
     const next = !autoWarmupAllEnabled;
@@ -293,6 +321,7 @@ function TrayMenu() {
     let unlistenChanged: (() => void) | undefined;
     let unlistenTheme: (() => void) | undefined;
     let unlistenAutoWarmup: (() => void) | undefined;
+    let unlistenSettings: (() => void) | undefined;
 
     void (async () => {
       const { listen } = await import("@tauri-apps/api/event");
@@ -302,6 +331,9 @@ function TrayMenu() {
         void load();
       });
       unlistenChanged = await listen(ACCOUNTS_CHANGED_EVENT, () => void load());
+      unlistenSettings = await listen(APP_SETTINGS_CHANGED_EVENT, () => {
+        void loadQuietPollingMode();
+      });
       unlistenTheme = await listen<ThemeMode>(THEME_CHANGED_EVENT, ({ payload }) => {
         if (payload === "light" || payload === "dark") {
           applyTheme(payload);
@@ -320,10 +352,11 @@ function TrayMenu() {
     return () => {
       unlistenRefresh?.();
       unlistenChanged?.();
+      unlistenSettings?.();
       unlistenTheme?.();
       unlistenAutoWarmup?.();
     };
-  }, [load]);
+  }, [load, loadQuietPollingMode]);
 
   const handleSwitch = useCallback(async (account: AccountInfo) => {
     if (account.is_active) {

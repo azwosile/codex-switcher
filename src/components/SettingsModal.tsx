@@ -21,6 +21,8 @@ interface SettingsModalProps {
   autoDegradationCheck: boolean;
   autoDegradationIntervalMinutes: number;
   onAutoDegradationCheckChange: (value: boolean) => void;
+  quietActiveOnly: boolean;
+  onQuietActiveOnlyChange: (value: boolean) => void;
   onClose: () => void;
 }
 
@@ -34,6 +36,8 @@ export function SettingsModal({
   autoDegradationCheck,
   autoDegradationIntervalMinutes,
   onAutoDegradationCheckChange,
+  quietActiveOnly,
+  onQuietActiveOnlyChange,
   onClose,
 }: SettingsModalProps) {
   const [displaySettings, setDisplaySettings] = useState<DisplaySettings | null>(null);
@@ -206,6 +210,19 @@ export function SettingsModal({
           </label>
           <p className="text-sm text-gray-500 dark:text-gray-400">
             With desktop reopening enabled, continue recent quota-stopped conversations after switching. On macOS, also continue running chats interrupted by the restart. Finished chats and chats waiting for input are left alone. Switcher checks that each continuation starts.
+          </p>
+          <div className="border-t border-gray-100 dark:border-gray-800" />
+          <label className="flex items-center gap-2 text-sm font-medium text-gray-900 dark:text-gray-100">
+            <input
+              type="checkbox"
+              checked={quietActiveOnly}
+              onChange={(event) => onQuietActiveOnlyChange(event.target.checked)}
+              className="h-4 w-4 accent-emerald-600"
+            />
+            防风控静默模式：仅后台轮询当前激活账号（推荐开启）
+          </label>
+          <p className="text-sm text-gray-500 dark:text-gray-400">
+            开启后禁用每 60 秒 10 并发全量扫描全部账号的额度、订阅日期与重置次数，仅每 2 分钟低频刷新当前激活账号，防止同 IP 多号高并发触发路由降智。其他备用号仅在您手动点击单卡刷新 ↻ 时按需查询。
           </p>
           <div className="border-t border-gray-100 dark:border-gray-800" />
           <label className="flex items-center gap-2 text-sm font-medium text-gray-900 dark:text-gray-100">

@@ -19,7 +19,7 @@ use crate::{
         is_codex_running_switch_block, restore_main_window, switch_account_by_id,
         window::TRAY_WINDOW,
     },
-    types::{AccountsStore, TrayDisplayMode, UsageInfo},
+    types::{AccountsStore, StoredAccount, TrayDisplayMode, UsageInfo},
 };
 
 static TRAY_USAGE: LazyLock<Mutex<HashMap<String, UsageInfo>>> =
@@ -38,6 +38,8 @@ const QUIT_ITEM_ID: &str = "quit";
 const TRAY_WIDTH: f64 = 300.0;
 const TRAY_HEIGHT: f64 = 420.0;
 const ACCOUNT_METADATA_REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const QUIET_TRAY_USAGE_POLL_INTERVAL: Duration = Duration::from_secs(120);
+const FULL_TRAY_USAGE_POLL_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -676,10 +678,40 @@ fn modified_at(path: &std::path::Path) -> Option<std::time::SystemTime> {
         .ok()
 }
 
+fn select_metadata_poll_accounts(
+    store: AccountsStore,
+    quiet_active_only: bool,
+) -> Vec<StoredAccount> {
+    if !quiet_active_only {
+        return store.accounts;
+    }
+
+    let Some(active_id) = store.active_account_id else {
+        return Vec::new();
+    };
+
+    store
+        .accounts
+        .into_iter()
+        .filter(|account| account.id == active_id)
+        .collect()
+}
+
+fn tray_usage_poll_interval(quiet_active_only: bool) -> Duration {
+    if quiet_active_only {
+        QUIET_TRAY_USAGE_POLL_INTERVAL
+    } else {
+        FULL_TRAY_USAGE_POLL_INTERVAL
+    }
+}
+
 /// Poll the active account's usage so the tray title stays fresh even when the
 /// main window's webview poller is hidden or suspended by the OS.
 fn poll_active_account_usage<R: Runtime>(app: AppHandle<R>) {
     std::thread::spawn(move || loop {
+        let quiet_only = load_app_settings()
+            .unwrap_or_default()
+            .quiet_active_only_polling;
         let account = load_accounts()
             .ok()
             .and_then(|store| store.active_account_id)
@@ -693,7 +725,7 @@ fn poll_active_account_usage<R: Runtime>(app: AppHandle<R>) {
             }
         }
 
-        std::thread::sleep(Duration::from_secs(60));
+        std::thread::sleep(tray_usage_poll_interval(quiet_only));
     });
 }
 
@@ -701,8 +733,11 @@ fn poll_active_account_usage<R: Runtime>(app: AppHandle<R>) {
 /// suspended. Live metadata stays in memory and is announced to the webviews.
 fn poll_account_metadata<R: Runtime>(app: AppHandle<R>) {
     std::thread::spawn(move || loop {
+        let quiet_only = load_app_settings()
+            .unwrap_or_default()
+            .quiet_active_only_polling;
         let accounts = load_accounts()
-            .map(|store| store.accounts)
+            .map(|store| select_metadata_poll_accounts(store, quiet_only))
             .unwrap_or_default();
 
         for account in accounts {
@@ -867,5 +902,32 @@ mod tests {
             active_tray_title(Some("active"), TrayDisplayMode::Hidden),
             None
         );
+    }
+
+    #[test]
+    fn quiet_metadata_poll_targets_only_active_account() {
+        let first = StoredAccount::new_api_key("first".into(), "sk-1".into());
+        let second = StoredAccount::new_api_key("second".into(), "sk-2".into());
+        let active_id = second.id.clone();
+
+        let store = AccountsStore {
+            version: 1,
+            accounts: vec![first.clone(), second.clone()],
+            active_account_id: Some(active_id.clone()),
+            masked_account_ids: Vec::new(),
+        };
+
+        let quiet_targets = select_metadata_poll_accounts(store.clone(), true);
+        assert_eq!(quiet_targets.len(), 1);
+        assert_eq!(quiet_targets[0].id, active_id);
+
+        let full_targets = select_metadata_poll_accounts(store, false);
+        assert_eq!(full_targets.len(), 2);
+    }
+
+    #[test]
+    fn quiet_tray_usage_poll_interval_slows_down_to_120s() {
+        assert_eq!(tray_usage_poll_interval(true), Duration::from_secs(120));
+        assert_eq!(tray_usage_poll_interval(false), Duration::from_secs(60));
     }
 }

@@ -38,6 +38,10 @@ import {
   invokeBackend,
 } from "./lib/platform";
 import {
+  readQuietPollingFallback,
+  writeQuietPollingFallback,
+} from "./lib/quietPolling";
+import {
   applyTheme,
   readStoredTheme,
   THEME_CHANGED_EVENT,
@@ -203,6 +207,9 @@ function matchesAccountSearch(
 }
 
 function App() {
+  const [quietActiveOnly, setQuietActiveOnly] = useState<boolean>(readQuietPollingFallback);
+  const [isUpdatingQuietPolling, setIsUpdatingQuietPolling] = useState(false);
+
   const {
     accounts,
     loading,
@@ -223,7 +230,7 @@ function App() {
     cancelOAuthLogin,
     loadMaskedAccountIds,
     saveMaskedAccountIds,
-  } = useAccounts();
+  } = useAccounts({ quietActiveOnly });
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
@@ -673,6 +680,44 @@ function App() {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setWarmupToast({ message, isError });
     toastTimerRef.current = setTimeout(() => setWarmupToast(null), isError ? 10000 : 2500);
+  }, []);
+
+  // Load persisted quiet polling mode & stay synced with settings updates
+  useEffect(() => {
+    let active = true;
+    const syncQuietPolling = () => {
+      void invokeBackend<boolean>("get_quiet_polling_mode")
+        .then((enabled) => {
+          if (active && typeof enabled === "boolean") {
+            setQuietActiveOnly(enabled);
+            writeQuietPollingFallback(enabled);
+          }
+        })
+        .catch((err) => console.error("Failed to load quiet polling mode:", err));
+    };
+
+    syncQuietPolling();
+    if (!isTauriRuntime()) {
+      return () => {
+        active = false;
+      };
+    }
+
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/event")
+      .then(async ({ listen }) => {
+        const stop = await listen("app-settings-changed", () => {
+          syncQuietPolling();
+        });
+        if (!active) stop();
+        else unlisten = stop;
+      })
+      .catch((err) => console.error("Failed to listen for app-settings-changed:", err));
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
   }, []);
 
   // Load persisted Astra degradation monitor state & subscribe to native scheduler events
@@ -1590,6 +1635,32 @@ function App() {
     ]
   );
 
+  const handleSetQuietActiveOnly = useCallback(
+    async (enabled: boolean) => {
+      if (isUpdatingQuietPolling) return;
+      try {
+        setIsUpdatingQuietPolling(true);
+        const updated = await invokeBackend<boolean>("set_quiet_polling_mode", {
+          enabled,
+        });
+        const next = typeof updated === "boolean" ? updated : enabled;
+        setQuietActiveOnly(next);
+        writeQuietPollingFallback(next);
+        showWarmupToast(
+          next
+            ? "已开启防风控静默模式：仅后台轮询当前激活账号"
+            : "已关闭静默模式：恢复全量账号后台轮询"
+        );
+      } catch (err) {
+        console.error("Failed to update quiet polling mode:", err);
+        showWarmupToast(`更新静默模式失败: ${formatWarmupError(err)}`, true);
+      } finally {
+        setIsUpdatingQuietPolling(false);
+      }
+    },
+    [formatWarmupError, isUpdatingQuietPolling, showWarmupToast]
+  );
+
   // Web-mode fallback timer (desktop uses native Rust background scheduler in degradation_monitor.rs)
   useEffect(() => {
     if (isTauriRuntime() || !degradationState.autoCheckEnabled) return;
@@ -1843,6 +1914,27 @@ function App() {
                       {isOpeningCodex ? "Opening..." : "Open Codex"}
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => setIsSettingsOpen(true)}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium transition-colors ${
+                      quietActiveOnly
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-900/20 dark:text-emerald-300 dark:hover:bg-emerald-900/30"
+                        : "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-300 dark:hover:bg-amber-900/30"
+                    }`}
+                    title={
+                      quietActiveOnly
+                        ? "防风控静默模式已开启：禁止每 60 秒全量扫描全部账号，仅每 2 分钟轮询当前激活账号（备用号仅手动单卡刷新）。点击打开设置"
+                        : "当前为全量多号轮询模式（每 60 秒并发扫描全部账号），同 IP 多号易触发风控。点击打开设置开启静默模式"
+                    }
+                  >
+                    <span
+                      className={`inline-block h-1.5 w-1.5 rounded-full ${
+                        quietActiveOnly ? "bg-emerald-500" : "bg-amber-500"
+                      }`}
+                    />
+                    <span>{quietActiveOnly ? "静默单号" : "全量轮询"}</span>
+                  </button>
                 </div>
               </div>
             </div>
@@ -1873,7 +1965,15 @@ function App() {
                 onClick={handleRefresh}
                 disabled={isRefreshing}
                 className="flex h-10 w-10 items-center justify-center rounded-lg bg-gray-100 text-gray-700 transition-colors hover:bg-gray-200 disabled:opacity-50 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700 shrink-0"
-                title={isRefreshing ? "Refreshing all usage" : "Refresh all usage"}
+                title={
+                  isRefreshing
+                    ? quietActiveOnly
+                      ? "正在刷新当前激活账号..."
+                      : "Refreshing all usage"
+                    : quietActiveOnly
+                      ? "仅刷新当前激活账号（防风控静默模式）"
+                      : "Refresh all usage"
+                }
               >
                 <span className={isRefreshing ? "animate-spin inline-block" : ""}>↻</span>
               </button>
@@ -2363,6 +2463,7 @@ function App() {
                     degradation={degradationState.results[activeAccount.id]}
                     checkingDegradation={checkingDegradationIds.has(activeAccount.id)}
                     onCheckDegradation={() => handleCheckDegradation(activeAccount.id)}
+                    quietActiveOnly={quietActiveOnly}
                   />
                 </section>
               )}
@@ -2463,6 +2564,7 @@ function App() {
                       degradation={degradationState.results[account.id]}
                       checkingDegradation={checkingDegradationIds.has(account.id)}
                       onCheckDegradation={() => handleCheckDegradation(account.id)}
+                      quietActiveOnly={quietActiveOnly}
                     />
                   ))}
                 </div>
@@ -2475,7 +2577,10 @@ function App() {
       {/* Refresh Success Toast */}
       {refreshSuccess && (
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 px-4 py-3 bg-green-600 text-white rounded-lg shadow-lg text-sm flex items-center gap-2">
-          <span>✓</span> Usage refreshed successfully
+          <span>✓</span>{" "}
+          {quietActiveOnly
+            ? "Active account usage refreshed (quiet mode)"
+            : "Usage refreshed successfully"}
         </div>
       )}
 
@@ -2511,6 +2616,10 @@ function App() {
           autoDegradationIntervalMinutes={degradationState.intervalMinutes}
           onAutoDegradationCheckChange={(enabled) => {
             void handleSetAutoDegradationCheck(enabled);
+          }}
+          quietActiveOnly={quietActiveOnly}
+          onQuietActiveOnlyChange={(enabled) => {
+            void handleSetQuietActiveOnly(enabled);
           }}
           onClose={() => setIsSettingsOpen(false)}
         />

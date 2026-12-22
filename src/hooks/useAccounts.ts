@@ -7,14 +7,27 @@ import type {
   ImportAccountsSummary,
 } from "../types";
 import { invokeBackend, isTauriRuntime, type FileSource } from "../lib/platform";
+import {
+  getUsagePollingConcurrency,
+  getUsagePollingIntervalMs,
+  selectAccountsForPolling,
+} from "../lib/quietPolling";
 
-export function useAccounts() {
+interface UseAccountsOptions {
+  quietActiveOnly?: boolean;
+}
+
+export function useAccounts({ quietActiveOnly = true }: UseAccountsOptions = {}) {
   const [accounts, setAccounts] = useState<AccountWithUsage[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const accountsRef = useRef<AccountWithUsage[]>([]);
+  const quietActiveOnlyRef = useRef(quietActiveOnly);
   const metadataRefreshInFlightRef = useRef(new Set<string>());
-  const maxConcurrentUsageRequests = 10;
+
+  useEffect(() => {
+    quietActiveOnlyRef.current = quietActiveOnly;
+  }, [quietActiveOnly]);
 
   useEffect(() => {
     accountsRef.current = accounts;
@@ -97,12 +110,19 @@ export function useAccounts() {
 
   const refreshMetadata = useCallback(
     async (
-      accountList?: AccountInfo[] | AccountWithUsage[]
+      accountList?: AccountInfo[] | AccountWithUsage[],
+      options?: { force?: boolean }
     ) => {
-      const list = accountList ?? accountsRef.current;
+      const sourceList = accountList ?? accountsRef.current;
+      const list = options?.force
+        ? sourceList
+        : selectAccountsForPolling(sourceList, quietActiveOnlyRef.current);
       const dueAccounts = list.filter(
         (account) => !metadataRefreshInFlightRef.current.has(account.id)
       );
+      if (dueAccounts.length === 0) {
+        return;
+      }
 
       // Mark attempts before starting requests so overlapping refresh cycles
       // cannot issue duplicate metadata calls for the same account.
@@ -134,19 +154,22 @@ export function useAccounts() {
             metadataRefreshInFlightRef.current.delete(account.id);
           }
         },
-        maxConcurrentUsageRequests
+        getUsagePollingConcurrency(quietActiveOnlyRef.current)
       );
     },
-    [maxConcurrentUsageRequests, runWithConcurrency]
+    [runWithConcurrency]
   );
 
   const refreshUsage = useCallback(
     async (
       accountList?: AccountInfo[] | AccountWithUsage[],
-      options?: { refreshMetadata?: boolean }
+      options?: { refreshMetadata?: boolean; forceAll?: boolean }
     ) => {
       try {
-        const list = accountList ?? accountsRef.current;
+        const sourceList = accountList ?? accountsRef.current;
+        const list = options?.forceAll
+          ? sourceList
+          : selectAccountsForPolling(sourceList, quietActiveOnlyRef.current);
         if (list.length === 0) {
           return;
         }
@@ -154,7 +177,7 @@ export function useAccounts() {
         // Explicit refreshes include metadata, but run it beside usage so a
         // slow accounts endpoint never delays healthy rate-limit updates.
         const metadataPromise = options?.refreshMetadata
-          ? refreshMetadata(list)
+          ? refreshMetadata(list, { force: true })
           : Promise.resolve();
 
         const accountIds = list.map((account) => account.id);
@@ -186,7 +209,7 @@ export function useAccounts() {
               );
             }
           },
-          maxConcurrentUsageRequests
+          getUsagePollingConcurrency(quietActiveOnlyRef.current)
         );
 
         setAccounts((prev) =>
@@ -210,7 +233,6 @@ export function useAccounts() {
     },
     [
       buildUsageError,
-      maxConcurrentUsageRequests,
       refreshMetadata,
       reportUsageToTray,
       runWithConcurrency,
@@ -224,7 +246,7 @@ export function useAccounts() {
     try {
       const account = accountsRef.current.find((item) => item.id === accountId);
       const metadataPromise = options?.refreshMetadata && account
-        ? refreshMetadata([account])
+        ? refreshMetadata([account], { force: true })
         : Promise.resolve();
 
       setAccounts((prev) =>
@@ -282,11 +304,13 @@ export function useAccounts() {
       try {
         await invokeBackend("switch_account", { accountId });
         await loadAccounts(true); // Preserve usage data
+        // Refresh the newly active account right away without touching standby accounts.
+        void refreshSingleUsage(accountId, { refreshMetadata: true }).catch(() => {});
       } catch (err) {
         throw err;
       }
     },
-    [loadAccounts]
+    [loadAccounts, refreshSingleUsage]
   );
 
   const deleteAccount = useCallback(
@@ -439,27 +463,28 @@ export function useAccounts() {
   useEffect(() => {
     loadAccounts().then((accountList) => {
       void refreshUsage(accountList);
-      // Populate live expiry immediately. The native background process keeps
-      // its cache current while a desktop webview is hidden or suspended.
+      // Populate live expiry immediately (active-only in quiet mode).
       void refreshMetadata(accountList);
     });
-    
-    // Auto-refresh usage every 60 seconds (same as official Codex CLI)
+  }, [loadAccounts, refreshMetadata, refreshUsage]);
+
+  useEffect(() => {
+    // Auto-refresh usage (active-only every 120s in quiet mode, all every 60s in full mode)
     const usageInterval = setInterval(() => {
       refreshUsage().catch(() => {});
-    }, 60000);
+    }, getUsagePollingIntervalMs(quietActiveOnly));
 
     const metadataInterval = !isTauriRuntime()
       ? setInterval(() => {
           refreshMetadata().catch(() => {});
         }, 6 * 60 * 60 * 1000)
       : undefined;
-    
+
     return () => {
       clearInterval(usageInterval);
       if (metadataInterval !== undefined) clearInterval(metadataInterval);
     };
-  }, [loadAccounts, refreshMetadata, refreshUsage]);
+  }, [quietActiveOnly, refreshMetadata, refreshUsage]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;

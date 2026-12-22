@@ -40,6 +40,10 @@ fn default_close_behavior_prompt_enabled() -> bool {
     true
 }
 
+fn default_quiet_active_only_polling() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -47,6 +51,8 @@ pub struct AppSettings {
     pub dock_display_mode: DockDisplayMode,
     #[serde(default = "default_close_behavior_prompt_enabled")]
     pub close_behavior_prompt_enabled: bool,
+    #[serde(default = "default_quiet_active_only_polling")]
+    pub quiet_active_only_polling: bool,
 }
 
 impl Default for AppSettings {
@@ -55,6 +61,7 @@ impl Default for AppSettings {
             tray_display_mode: TrayDisplayMode::default(),
             dock_display_mode: DockDisplayMode::default(),
             close_behavior_prompt_enabled: true,
+            quiet_active_only_polling: true,
         }
     }
 }
@@ -547,6 +554,15 @@ mod tests {
         assert_eq!(settings.tray_display_mode, TrayDisplayMode::ActiveUsageText);
         assert_eq!(settings.dock_display_mode, DockDisplayMode::ShowInDock);
         assert!(settings.close_behavior_prompt_enabled);
+        assert!(settings.quiet_active_only_polling);
+    }
+
+    #[test]
+    fn app_settings_quiet_polling_respects_explicit_false() {
+        let settings: AppSettings =
+            serde_json::from_str(r#"{"quiet_active_only_polling":false}"#).unwrap();
+
+        assert!(!settings.quiet_active_only_polling);
     }
 }
 

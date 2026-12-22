@@ -17,13 +17,15 @@ use commands::{
     check_account_degradation, check_codex_processes, complete_close_behavior, complete_login,
     delete_account, export_accounts_full_encrypted_file, export_accounts_slim_text,
     get_account_reset_credits, get_account_usage_stats, get_active_account_info,
-    get_degradation_monitor_state, get_dock_display_mode, get_masked_account_ids, get_usage,
+    get_degradation_monitor_state, get_dock_display_mode, get_masked_account_ids,
+    get_quiet_polling_mode, get_usage,
     hide_tray_window, import_accounts_full_encrypted_file, import_accounts_slim_text,
     kill_codex_processes, list_accounts, open_codex_recovery_conversation, open_main_window,
     prepare_codex_session_recovery, quit_app, refresh_account_metadata,
     refresh_all_accounts_usage, rename_account, report_usage, resume_codex_session_recovery,
     set_auto_warmup_config, set_degradation_auto_check, set_dock_display_mode,
-    set_masked_account_ids, start_login, switch_account, warmup_account, warmup_all_accounts,
+    set_masked_account_ids, set_quiet_polling_mode, start_login, switch_account, warmup_account,
+    warmup_all_accounts,
 };
 use tauri::Emitter;
 
@@ -117,6 +119,8 @@ pub fn run() {
             report_usage,
             get_dock_display_mode,
             set_dock_display_mode,
+            get_quiet_polling_mode,
+            set_quiet_polling_mode,
             complete_close_behavior,
             ack_close_behavior_prompt,
         ])

@@ -15,6 +15,7 @@ import {
 import { AccountUsageStats } from "./AccountUsageStats";
 import { ResetCreditsMenu } from "./ResetCreditsMenu";
 import { getResetCreditsDisplayCount, queueResetCreditsCheck } from "../lib/resetCredits";
+import { shouldAutoPollResetCredits } from "../lib/quietPolling";
 import { UsageBar } from "./UsageBar";
 
 const RESET_CREDITS_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -40,6 +41,7 @@ interface AccountCardProps {
   degradation?: DegradationCheckResult;
   checkingDegradation?: boolean;
   onCheckDegradation?: () => Promise<void>;
+  quietActiveOnly?: boolean;
 }
 
 function formatLastRefresh(date: Date | null): string {
@@ -130,6 +132,7 @@ export function AccountCard({
   degradation,
   checkingDegradation = false,
   onCheckDegradation,
+  quietActiveOnly = true,
 }: AccountCardProps) {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [lastRefresh, setLastRefresh] = useState<Date | null>(
@@ -142,6 +145,7 @@ export function AccountCard({
   const [resetCreditsFailures, setResetCreditsFailures] = useState(0);
   const [resetCreditsLoading, setResetCreditsLoading] = useState(false);
   const [statsOpen, setStatsOpen] = useState<boolean>(() => {
+    if (quietActiveOnly && !account.is_active) return false;
     if (typeof window === "undefined") return account.is_active;
     try {
       const stored = window.localStorage.getItem(
@@ -273,10 +277,19 @@ export function AccountCard({
     }
   }, [account.auth_mode, account.id]);
 
+  const allowAutoResetCredits = shouldAutoPollResetCredits(account.is_active, quietActiveOnly);
+
   useEffect(() => {
     setResetCredits(null);
     setResetCreditsError(false);
     setResetCreditsFailures(0);
+    resetRequestSeq.current += 1;
+  }, [account.id]);
+
+  useEffect(() => {
+    if (!allowAutoResetCredits) {
+      return;
+    }
 
     void loadResetCredits();
     const timer = window.setInterval(() => {
@@ -287,9 +300,10 @@ export function AccountCard({
       resetRequestSeq.current += 1;
       window.clearInterval(timer);
     };
-  }, [loadResetCredits]);
+  }, [allowAutoResetCredits, loadResetCredits]);
 
   useEffect(() => {
+    if (!allowAutoResetCredits) return;
     if (!resetCreditsError || resetCreditsFailures < 1 || resetCreditsFailures > 3) return;
     // Bound transient retries (5m, 15m, 30m); the ordinary 6h poll still runs.
     const delays = [5, 15, 30] as const;
@@ -298,7 +312,7 @@ export function AccountCard({
       (delays[resetCreditsFailures - 1] ?? 30) * 60 * 1000,
     );
     return () => window.clearTimeout(timer);
-  }, [loadResetCredits, resetCreditsError, resetCreditsFailures]);
+  }, [allowAutoResetCredits, loadResetCredits, resetCreditsError, resetCreditsFailures]);
 
   return (
     <div
