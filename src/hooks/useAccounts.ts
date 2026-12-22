@@ -11,6 +11,7 @@ import {
   getUsagePollingConcurrency,
   getUsagePollingIntervalMs,
   selectAccountsForPolling,
+  shouldAutoPollBackground,
 } from "../lib/quietPolling";
 
 interface UseAccountsOptions {
@@ -304,8 +305,10 @@ export function useAccounts({ quietActiveOnly = true }: UseAccountsOptions = {})
       try {
         await invokeBackend("switch_account", { accountId });
         await loadAccounts(true); // Preserve usage data
-        // Refresh the newly active account right away without touching standby accounts.
-        void refreshSingleUsage(accountId, { refreshMetadata: true }).catch(() => {});
+        // In quiet mode, switching writes ~/.codex/auth.json locally with 0 HTTP calls.
+        if (shouldAutoPollBackground(quietActiveOnlyRef.current)) {
+          void refreshSingleUsage(accountId, { refreshMetadata: true }).catch(() => {});
+        }
       } catch (err) {
         throw err;
       }
@@ -352,7 +355,9 @@ export function useAccounts({ quietActiveOnly = true }: UseAccountsOptions = {})
           });
         }
         const accountList = await loadAccounts();
-        await refreshUsage(accountList);
+        if (shouldAutoPollBackground(quietActiveOnlyRef.current)) {
+          await refreshUsage(accountList);
+        }
       } catch (err) {
         throw err;
       }
@@ -398,7 +403,9 @@ export function useAccounts({ quietActiveOnly = true }: UseAccountsOptions = {})
           payload,
         });
         const accountList = await loadAccounts();
-        await refreshUsage(accountList);
+        if (shouldAutoPollBackground(quietActiveOnlyRef.current)) {
+          await refreshUsage(accountList);
+        }
         return summary;
       } catch (err) {
         throw err;
@@ -426,7 +433,9 @@ export function useAccounts({ quietActiveOnly = true }: UseAccountsOptions = {})
           { path }
         );
         const accountList = await loadAccounts();
-        await refreshUsage(accountList);
+        if (shouldAutoPollBackground(quietActiveOnlyRef.current)) {
+          await refreshUsage(accountList);
+        }
         return summary;
       } catch (err) {
         throw err;
@@ -462,14 +471,20 @@ export function useAccounts({ quietActiveOnly = true }: UseAccountsOptions = {})
 
   useEffect(() => {
     loadAccounts().then((accountList) => {
+      if (!shouldAutoPollBackground(quietActiveOnlyRef.current)) {
+        return;
+      }
       void refreshUsage(accountList);
-      // Populate live expiry immediately (active-only in quiet mode).
       void refreshMetadata(accountList);
     });
   }, [loadAccounts, refreshMetadata, refreshUsage]);
 
   useEffect(() => {
-    // Auto-refresh usage (active-only every 120s in quiet mode, all every 60s in full mode)
+    if (!shouldAutoPollBackground(quietActiveOnly)) {
+      return;
+    }
+
+    // Auto-refresh usage only when quiet anti-risk mode is disabled.
     const usageInterval = setInterval(() => {
       refreshUsage().catch(() => {});
     }, getUsagePollingIntervalMs(quietActiveOnly));

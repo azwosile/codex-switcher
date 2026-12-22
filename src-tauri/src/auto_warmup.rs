@@ -440,6 +440,15 @@ mod scheduler {
     }
 
     async fn run_cycle<R: Runtime>(app: &AppHandle<R>) {
+        // In quiet anti-risk mode, never issue automated third-party warm-up POSTs
+        // against `/backend-api/codex/responses`.
+        if crate::auth::load_app_settings()
+            .unwrap_or_default()
+            .quiet_active_only_polling
+        {
+            return;
+        }
+
         let state = match load_state() {
             Ok(state) => state,
             Err(error) => {

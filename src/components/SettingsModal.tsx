@@ -219,10 +219,10 @@ export function SettingsModal({
               onChange={(event) => onQuietActiveOnlyChange(event.target.checked)}
               className="h-4 w-4 accent-emerald-600"
             />
-            防风控静默模式：仅后台轮询当前激活账号（推荐开启）
+            极致防风控静默模式：零后台外发请求 + 禁用三方预热（推荐开启）
           </label>
           <p className="text-sm text-gray-500 dark:text-gray-400">
-            开启后禁用每 60 秒 10 并发全量扫描全部账号的额度、订阅日期与重置次数，仅每 2 分钟低频刷新当前激活账号，防止同 IP 多号高并发触发路由降智。其他备用号仅在您手动点击单卡刷新 ↻ 时按需查询。
+            开启后彻底关闭所有后台自动轮询（不自动请求 wham/usage、accounts/check、profiles/me、reset-credits 与自动预热 ⚡），杜绝伪造 Chrome/codex-cli UA 与多号同 IP 关联，也不与官方 Codex 桌面端抢刷新令牌。日常切号为纯本地操作；需要查看额度时手动点击 ↻ 即可按需查询单号。
           </p>
           <div className="border-t border-gray-100 dark:border-gray-800" />
           <label className="flex items-center gap-2 text-sm font-medium text-gray-900 dark:text-gray-100">
@@ -235,7 +235,7 @@ export function SettingsModal({
             每 {autoDegradationIntervalMinutes} 分钟自动检测当前账号是否降智
           </label>
           <p className="text-sm text-gray-500 dark:text-gray-400">
-            自动对当前激活账号执行两项探测（0.2s 静音 WAV 音频输入 + 上游 x-codex-safety-buffering 响应头与 SSE 首帧 safety_buffering 字段）。发现降智时弹出醒目警告并标红状态，不强行切号。
+            通过本机官方 codex.exe app-server 原生音频通道（0.25s 柔和正弦波 localAudio，临时会话不留聊天记录，零三方 HTTP 请求）检测当前激活账号是否支持音频输入。发现降智时弹出醒目警告并标红状态，不强行切号。
           </p>
         </div>
         <div className="flex justify-end p-5 border-t border-gray-100 dark:border-gray-800">

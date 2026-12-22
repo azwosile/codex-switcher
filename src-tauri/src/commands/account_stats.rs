@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use reqwest::{
-    header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, USER_AGENT},
+    header::{HeaderMap, HeaderName, HeaderValue, ACCEPT},
     StatusCode,
 };
 use serde::{Deserialize, Serialize};
@@ -13,7 +13,6 @@ use crate::types::{AuthData, AuthMode, StoredAccount};
 const CHATGPT_PROFILE_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/profiles/me";
 const CHATGPT_RESET_CREDITS_URL: &str =
     "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
-const CODEX_USER_AGENT: &str = "codex-cli/1.0.0";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AccountUsageStats {
@@ -427,21 +426,9 @@ fn build_chatgpt_headers(
     access_token: &str,
     chatgpt_account_id: Option<&str>,
 ) -> anyhow::Result<HeaderMap> {
-    let mut headers = HeaderMap::new();
-    headers.insert(USER_AGENT, HeaderValue::from_static(CODEX_USER_AGENT));
-    headers.insert(
-        AUTHORIZATION,
-        HeaderValue::from_str(&format!("Bearer {access_token}"))?,
-    );
-
-    if let Some(account_id) = chatgpt_account_id {
-        headers.insert(
-            HeaderName::from_static("chatgpt-account-id"),
-            HeaderValue::from_str(account_id)?,
-        );
-    }
-
-    Ok(headers)
+    // Reuse the modern browser-like ChatGPT headers instead of legacy
+    // `codex-cli/1.0.0`, which reliably triggers Cloudflare bot challenges.
+    crate::api::usage::build_chatgpt_headers(access_token, chatgpt_account_id)
 }
 
 fn build_reset_credits_headers(

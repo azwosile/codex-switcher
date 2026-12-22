@@ -9,6 +9,7 @@ import {
   getUsagePollingConcurrency,
   getUsagePollingIntervalMs,
   selectAccountsForPolling,
+  shouldAutoPollBackground,
   shouldAutoPollResetCredits,
 } from "../src/lib/quietPolling.ts";
 
@@ -42,8 +43,10 @@ test("selectAccountsForPolling returns empty array in quiet mode when no account
   assert.deepEqual(selectAccountsForPolling(accounts, true), []);
 });
 
-test("shouldAutoPollResetCredits suppresses inactive background reset-credit sweeps in quiet mode", () => {
-  assert.equal(shouldAutoPollResetCredits(true, true), true);
+test("quiet mode disables all automatic background HTTP polling and reset-credit sweeps", () => {
+  assert.equal(shouldAutoPollBackground(true), false);
+  assert.equal(shouldAutoPollBackground(false), true);
+  assert.equal(shouldAutoPollResetCredits(true, true), false);
   assert.equal(shouldAutoPollResetCredits(false, true), false);
   assert.equal(shouldAutoPollResetCredits(true, false), true);
   assert.equal(shouldAutoPollResetCredits(false, false), true);

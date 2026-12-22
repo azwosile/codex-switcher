@@ -5,8 +5,8 @@ use crate::degradation_monitor::{
     check_account_now, load_state, set_auto_check, DegradationMonitorState, STATE_CHANGED_EVENT,
 };
 
-/// Run the two-method Astra degradation check (0.2s silent WAV + safety-buffering headers/SSE).
-/// When `account_id` is omitted, checks the currently active account.
+/// Run the safe official-CLI plain-text Astra degradation check (zero WAV/HTTP probe).
+/// Only the currently active account is permitted.
 #[tauri::command]
 pub async fn check_account_degradation(
     app: tauri::AppHandle,

@@ -36,11 +36,19 @@ export function selectAccountsForPolling<T extends { is_active: boolean }>(
   return accounts.filter((account) => account.is_active);
 }
 
+/**
+ * In quiet anti-risk mode, zero automatic background HTTP polling runs
+ * (no periodic wham/usage, accounts/check, profiles/me, reset-credits, or warmup).
+ */
+export function shouldAutoPollBackground(quietActiveOnly: boolean): boolean {
+  return !quietActiveOnly;
+}
+
 export function shouldAutoPollResetCredits(
-  isActive: boolean,
+  _isActive: boolean,
   quietActiveOnly: boolean
 ): boolean {
-  return !quietActiveOnly || isActive;
+  return !quietActiveOnly;
 }
 
 export function getUsagePollingConcurrency(quietActiveOnly: boolean): number {

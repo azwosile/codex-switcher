@@ -83,7 +83,84 @@ export function describeSafetyBufferingProbe(result: DegradationCheckResult): st
   return `${headerPart} · ${ssePart}`;
 }
 
+export function isOfficialAudioProbe(result: DegradationCheckResult): boolean {
+  return result.probeMethod === "official_codex_app_server_audio";
+}
+
+export function isOfficialCliProbe(result: DegradationCheckResult): boolean {
+  return (
+    isOfficialAudioProbe(result) ||
+    result.probeMethod === "official_codex_cli" ||
+    (result.memeMatched !== undefined && result.memeMatched !== null) ||
+    Boolean(result.cliReplyPreview)
+  );
+}
+
+export function describeDegradationEvidence(result: DegradationCheckResult): string {
+  if (result.status === "error" || result.status === "unsupported") {
+    return result.summary;
+  }
+
+  if (isOfficialAudioProbe(result)) {
+    if (result.audioSupported === true) {
+      const replyPart = result.cliReplyPreview ? ` · 回复「${result.cliReplyPreview}」` : "";
+      return `官方原生音频通道 · 支持 localAudio 输入${replyPart}`;
+    }
+    if (result.audioSupported === false) {
+      return `官方原生音频通道 · 拒绝音频输入 (${result.wavError ?? "Audio input is not supported"})`;
+    }
+    return result.summary;
+  }
+
+  if (isOfficialCliProbe(result)) {
+    const replyPart = result.cliReplyPreview ? `「${result.cliReplyPreview}」` : "";
+    if (result.memeMatched === true) {
+      return `官方 CLI 纯文本 · 接梗成功${replyPart}`;
+    }
+    if (result.memeMatched === false) {
+      return `官方 CLI 纯文本 · 未接上「大狗叫」${replyPart ? ` · 回复${replyPart}` : ""}`;
+    }
+    return result.summary;
+  }
+
+  // Backward-compatible display for cached results written before safe CLI mode
+  return `旧版记录 · WAV: ${describeWavProbe(result)} · 安全缓冲: ${describeSafetyBufferingProbe(result)}`;
+}
+
 export function formatDegradationTooltip(result: DegradationCheckResult): string {
+  if (isOfficialAudioProbe(result)) {
+    const audioLine =
+      result.audioSupported === true
+        ? "支持 localAudio 音频输入（满血）"
+        : result.audioSupported === false
+          ? `拒绝音频输入（${result.wavError ?? "Audio input is not supported"}）`
+          : "未完成";
+    const lines = [
+      `方式: 官方 ${result.cliPath ?? "codex.exe"} app-server 原生音频（零三方 HTTP）`,
+      `模型: ${result.model} (${(result.elapsedMs / 1000).toFixed(1)}s)`,
+      `音频: ${audioLine}`,
+    ];
+    if (result.cliReplyPreview) {
+      lines.push(`回复: ${result.cliReplyPreview}`);
+    }
+    lines.push(`结论: ${result.summary}`);
+    lines.push(`时间: ${formatDegradationClockTime(result.checkedAtMs)}`);
+    return lines.join("\n");
+  }
+
+  if (isOfficialCliProbe(result)) {
+    const lines = [
+      `方式: 官方 ${result.cliPath ?? "codex"} 纯文本（零 WAV 探针）`,
+      `模型: ${result.model} (${(result.elapsedMs / 1000).toFixed(1)}s)`,
+    ];
+    if (result.cliReplyPreview) {
+      lines.push(`回复: ${result.cliReplyPreview}`);
+    }
+    lines.push(`结论: ${result.summary}`);
+    lines.push(`时间: ${formatDegradationClockTime(result.checkedAtMs)}`);
+    return lines.join("\n");
+  }
+
   const lines = [
     `模型: ${result.model} (${(result.elapsedMs / 1000).toFixed(1)}s)`,
     `① 静音 WAV: ${describeWavProbe(result)}`,

@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::api::degradation::{
     probe_account_degradation, DegradationCheckResult, DegradationStatus,
 };
-use crate::auth::{get_account, get_config_dir, load_accounts};
+use crate::auth::{get_config_dir, load_accounts};
 
 pub const DEFAULT_INTERVAL_MINUTES: u64 = 20;
 pub const MIN_INTERVAL_MINUTES: u64 = 5;
@@ -220,23 +220,27 @@ impl Drop for InFlightGuard {
     }
 }
 
-/// Resolve either a specified account or the currently active account and run the probe.
+/// Resolve the currently active account and run the safe official-CLI degradation check.
+/// Non-active accounts are intentionally rejected so Switcher never sends third-party HTTP probes.
 pub async fn check_account_now(account_id: Option<&str>) -> Result<DegradationCheckResult> {
-    let account = match account_id {
-        Some(id) => get_account(id)?
-            .with_context(|| format!("未找到账号: {id}"))?,
-        None => {
-            let store = load_accounts()?;
-            let active_id = store
-                .active_account_id
-                .context("当前没有激活的账号")?;
-            store
-                .accounts
-                .into_iter()
-                .find(|a| a.id == active_id)
-                .context("当前激活账号不存在")?
+    let store = load_accounts()?;
+    let active_id = store
+        .active_account_id
+        .context("当前没有激活的账号")?;
+
+    if let Some(requested_id) = account_id {
+        if requested_id != active_id {
+            anyhow::bail!(
+                "为防风控，仅支持使用本机官方 codex.exe 检测当前激活账号，请先切到该账号再检测"
+            );
         }
-    };
+    }
+
+    let account = store
+        .accounts
+        .into_iter()
+        .find(|a| a.id == active_id)
+        .context("当前激活账号不存在")?;
 
     let Some(_guard) = InFlightGuard::acquire(&account.id) else {
         anyhow::bail!("该账号正在执行降智检测，请稍候");
@@ -500,14 +504,18 @@ mod tests {
             checked_at_ms,
             elapsed_ms: 1200,
             model: "gpt-6.3-astra".to_string(),
-            wav_http_status: Some(200),
+            probe_method: Some("official_codex_app_server_audio".to_string()),
+            cli_reply_preview: Some("OK".to_string()),
+            meme_matched: None,
+            cli_path: Some("codex.exe".to_string()),
+            wav_http_status: None,
             audio_supported: Some(status == DegradationStatus::Healthy),
             wav_error: None,
-            safety_buffering_header_enabled: Some(status == DegradationStatus::Healthy),
-            safety_buffering_faster_model: Some("gpt-6-luna".to_string()),
-            sse_has_safety_buffering: Some(status == DegradationStatus::Healthy),
-            sse_safety_buffering_value: Some(false),
-            active_limit: Some("premium".to_string()),
+            safety_buffering_header_enabled: None,
+            safety_buffering_faster_model: None,
+            sse_has_safety_buffering: None,
+            sse_safety_buffering_value: None,
+            active_limit: None,
             response_model: Some("gpt-6.3-astra".to_string()),
             summary: "ok".to_string(),
             error: None,

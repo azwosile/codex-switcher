@@ -6,8 +6,7 @@ import type {
 } from "../types";
 import { invokeBackend } from "../lib/platform";
 import {
-  describeSafetyBufferingProbe,
-  describeWavProbe,
+  describeDegradationEvidence,
   formatDegradationRelativeTime,
   formatDegradationTooltip,
   getDegradationBadgeMeta,
@@ -145,7 +144,7 @@ export function AccountCard({
   const [resetCreditsFailures, setResetCreditsFailures] = useState(0);
   const [resetCreditsLoading, setResetCreditsLoading] = useState(false);
   const [statsOpen, setStatsOpen] = useState<boolean>(() => {
-    if (quietActiveOnly && !account.is_active) return false;
+    if (quietActiveOnly) return false;
     if (typeof window === "undefined") return account.is_active;
     try {
       const stored = window.localStorage.getItem(
@@ -244,7 +243,9 @@ export function AccountCard({
   const compactResetCredits = !account.is_active;
   const hasResetCredits = getResetCreditsDisplayCount(resetCredits) > 0;
   const degradationBadge = getDegradationBadgeMeta(degradation, checkingDegradation);
-  const canCheckDegradation = account.auth_mode === "chat_g_p_t" && Boolean(onCheckDegradation);
+  // Anti-risk safety: only probe the currently active account through the local official codex CLI.
+  const canCheckDegradation =
+    account.is_active && account.auth_mode === "chat_g_p_t" && Boolean(onCheckDegradation);
 
   const loadResetCredits = useCallback(async () => {
     const requestId = ++resetRequestSeq.current;
@@ -477,9 +478,7 @@ export function AccountCard({
           </div>
           {degradation && !checkingDegradation && (
             <div className="mt-1 truncate opacity-90">
-              {degradation.status === "error" || degradation.status === "unsupported"
-                ? degradation.summary
-                : `WAV: ${describeWavProbe(degradation)} · 安全缓冲: ${describeSafetyBufferingProbe(degradation)}`}
+              {describeDegradationEvidence(degradation)}
             </div>
           )}
         </div>
@@ -517,13 +516,19 @@ export function AccountCard({
           onClick={() => {
             void onWarmup();
           }}
-          disabled={warmingUp}
-          className={`px-3 py-2 text-sm rounded-lg transition-colors ${
+          disabled={warmingUp || quietActiveOnly}
+          className={`px-3 py-2 text-sm rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
             warmingUp
               ? "bg-amber-100 dark:bg-amber-900/30 text-amber-500 dark:text-amber-300"
               : "bg-amber-50 dark:bg-amber-900/20 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-amber-700 dark:text-amber-300"
           }`}
-          title={warmingUp ? "Sending warm-up request..." : "Send minimal warm-up request"}
+          title={
+            quietActiveOnly
+              ? "静默模式已禁用预热（避免三方 HTTP 直连 /codex/responses 触发降智）"
+              : warmingUp
+                ? "Sending warm-up request..."
+                : "Send minimal warm-up request"
+          }
         >
           ⚡
         </button>
@@ -544,10 +549,10 @@ export function AccountCard({
             }`}
             title={
               checkingDegradation
-                ? "正在检测 Astra 是否降智..."
+                ? "正在调用本机官方 codex.exe app-server 原生音频检测..."
                 : degradation
                   ? `${formatDegradationTooltip(degradation)}\n\n点击重新检测`
-                  : "一键降智检测（0.2s 静音 WAV + 安全缓冲头/SSE）"
+                  : "调用本机官方 codex.exe app-server 原生音频通道检测当前激活账号（0.25s 柔和 localAudio，零三方 HTTP）"
             }
           >
             <span className="flex items-center gap-1">
@@ -624,6 +629,7 @@ export function AccountCard({
         open={statsOpen}
         usage={account.usage}
         usageLoading={account.usageLoading}
+        quietActiveOnly={quietActiveOnly}
       />
     </div>
   );

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-pub(super) fn resolve(local_data: &Path, running: &[PathBuf]) -> Option<PathBuf> {
+pub(crate) fn resolve(local_data: &Path, running: &[PathBuf]) -> Option<PathBuf> {
     let bin = local_data.join("OpenAI/Codex/bin");
     for path in running {
         if is_installed_cli(&bin, path) && path.is_file() {

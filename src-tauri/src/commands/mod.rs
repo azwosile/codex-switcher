@@ -10,9 +10,9 @@ pub mod session_recovery;
 pub mod usage;
 pub mod window;
 #[cfg(any(windows, test))]
-mod windows_cli;
+pub(crate) mod windows_cli;
 #[cfg(windows)]
-mod windows_native;
+pub(crate) mod windows_native;
 
 pub use account::*;
 pub use account_stats::*;

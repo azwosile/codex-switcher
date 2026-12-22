@@ -132,6 +132,10 @@ export interface DegradationCheckResult {
   checkedAtMs: number;
   elapsedMs: number;
   model: string;
+  probeMethod?: string | null;
+  cliReplyPreview?: string | null;
+  memeMatched?: boolean | null;
+  cliPath?: string | null;
   wavHttpStatus: number | null;
   audioSupported: boolean | null;
   wavError: string | null;

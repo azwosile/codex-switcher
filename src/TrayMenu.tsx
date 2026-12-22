@@ -4,6 +4,7 @@ import { invokeBackend, isTauriRuntime } from "./lib/platform";
 import {
   readQuietPollingFallback,
   selectAccountsForPolling,
+  shouldAutoPollBackground,
   writeQuietPollingFallback,
 } from "./lib/quietPolling";
 import {
@@ -250,8 +251,10 @@ function TrayMenu() {
       setAccounts(list);
       setUsageById((prev) => retainUsageForAccounts(prev, list));
       setError(null);
-      void loadUsage(list, quietOnly); // Don't block the list render on the usage calls.
-      void loadActiveStats(list);
+      if (shouldAutoPollBackground(quietOnly)) {
+        void loadUsage(list, quietOnly); // Don't block the list render on the usage calls.
+        void loadActiveStats(list);
+      }
     } catch (err) {
       setError(formatError(err));
     } finally {

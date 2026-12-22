@@ -13,6 +13,7 @@ interface AccountUsageStatsProps {
   open: boolean;
   usage?: UsageInfo;
   usageLoading?: boolean;
+  quietActiveOnly?: boolean;
 }
 
 function emptyStats(accountId: string, error: string): AccountUsageStatsInfo {
@@ -347,6 +348,7 @@ export function AccountUsageStats({
   open,
   usage,
   usageLoading = false,
+  quietActiveOnly = true,
 }: AccountUsageStatsProps) {
   const [stats, setStats] = useState<AccountUsageStatsInfo | null>(null);
   const [loading, setLoading] = useState(false);
@@ -400,9 +402,9 @@ export function AccountUsageStats({
   useEffect(() => {
     const usageChanged = usage !== lastObservedUsage.current;
     lastObservedUsage.current = usage;
-    if (!usageChanged || !enabled || !open || usageLoading || !usage || usage.error) return;
+    if (quietActiveOnly || !usageChanged || !enabled || !open || usageLoading || !usage || usage.error) return;
     void loadStats(true);
-  }, [enabled, loadStats, open, usage, usageLoading]);
+  }, [enabled, loadStats, open, quietActiveOnly, usage, usageLoading]);
 
   const currentStats = stats?.account_id === accountId ? stats : null;
   const generatedAt = currentStats ? formatGeneratedAt(currentStats.generated_at) : "";

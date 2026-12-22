@@ -707,21 +707,26 @@ fn tray_usage_poll_interval(quiet_active_only: bool) -> Duration {
 
 /// Poll the active account's usage so the tray title stays fresh even when the
 /// main window's webview poller is hidden or suspended by the OS.
+/// In quiet mode (`quiet_active_only_polling = true`), background HTTP polling is
+/// completely paused (0 outbound requests while idle in tray).
 fn poll_active_account_usage<R: Runtime>(app: AppHandle<R>) {
     std::thread::spawn(move || loop {
         let quiet_only = load_app_settings()
             .unwrap_or_default()
             .quiet_active_only_polling;
-        let account = load_accounts()
-            .ok()
-            .and_then(|store| store.active_account_id)
-            .and_then(|id| get_account(&id).ok().flatten());
 
-        if let Some(account) = account {
-            match tauri::async_runtime::block_on(get_account_usage(&account)) {
-                // Keep the last known title on transient fetch errors.
-                Ok(usage) => ingest_usage(&app, vec![usage]),
-                Err(error) => eprintln!("Failed to poll usage for tray title: {error}"),
+        if !quiet_only {
+            let account = load_accounts()
+                .ok()
+                .and_then(|store| store.active_account_id)
+                .and_then(|id| get_account(&id).ok().flatten());
+
+            if let Some(account) = account {
+                match tauri::async_runtime::block_on(get_account_usage(&account)) {
+                    // Keep the last known title on transient fetch errors.
+                    Ok(usage) => ingest_usage(&app, vec![usage]),
+                    Err(error) => eprintln!("Failed to poll usage for tray title: {error}"),
+                }
             }
         }
 
@@ -730,32 +735,37 @@ fn poll_active_account_usage<R: Runtime>(app: AppHandle<R>) {
 }
 
 /// Keep subscription dates current even when the main webview is hidden or
-/// suspended. Live metadata stays in memory and is announced to the webviews.
+/// suspended. Skipped entirely in quiet mode so zero background metadata/token
+/// requests compete with the official Codex Desktop client.
 fn poll_account_metadata<R: Runtime>(app: AppHandle<R>) {
     std::thread::spawn(move || loop {
         let quiet_only = load_app_settings()
             .unwrap_or_default()
             .quiet_active_only_polling;
-        let accounts = load_accounts()
-            .map(|store| select_metadata_poll_accounts(store, quiet_only))
-            .unwrap_or_default();
+        if !quiet_only {
+            let accounts = load_accounts()
+                .map(|store| select_metadata_poll_accounts(store, false))
+                .unwrap_or_default();
 
-        for account in accounts {
-            if matches!(account.auth_data, crate::types::AuthData::ApiKey { .. }) {
-                continue;
-            }
+            for account in accounts {
+                if matches!(account.auth_data, crate::types::AuthData::ApiKey { .. }) {
+                    continue;
+                }
 
-            if tauri::async_runtime::block_on(crate::commands::refresh_account_metadata(account.id))
+                if tauri::async_runtime::block_on(crate::commands::refresh_account_metadata(
+                    account.id,
+                ))
                 .is_err()
-            {
-                eprintln!(
-                    "[Account] Failed to refresh subscription metadata for: {}",
-                    account.name
-                );
+                {
+                    eprintln!(
+                        "[Account] Failed to refresh subscription metadata for: {}",
+                        account.name
+                    );
+                }
             }
-        }
 
-        let _ = app.emit(ACCOUNTS_CHANGED_EVENT, ());
+            let _ = app.emit(ACCOUNTS_CHANGED_EVENT, ());
+        }
 
         std::thread::sleep(ACCOUNT_METADATA_REFRESH_INTERVAL);
     });

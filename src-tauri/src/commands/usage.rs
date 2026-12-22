@@ -124,6 +124,16 @@ pub async fn refresh_all_accounts_usage() -> Result<Vec<UsageInfo>, String> {
 /// Send a minimal warm-up request for one account
 #[tauri::command]
 pub async fn warmup_account(account_id: String) -> Result<(), String> {
+    if crate::auth::load_app_settings()
+        .unwrap_or_default()
+        .quiet_active_only_polling
+    {
+        return Err(
+            "防风控静默模式已禁用预热（该功能会用三方 HTTP 直连 /codex/responses，存在触发降智风险；如需使用请先在 Settings 关闭静默模式）"
+                .to_string(),
+        );
+    }
+
     let account = get_account(&account_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Account not found: {account_id}"))?;
@@ -155,6 +165,16 @@ pub fn set_auto_warmup_config(
 /// Send minimal warm-up requests for all accounts
 #[tauri::command]
 pub async fn warmup_all_accounts() -> Result<WarmupSummary, String> {
+    if crate::auth::load_app_settings()
+        .unwrap_or_default()
+        .quiet_active_only_polling
+    {
+        return Err(
+            "防风控静默模式已禁止一键预热全部账号（避免三方 HTTP 并发打 /codex/responses 触发降智）"
+                .to_string(),
+        );
+    }
+
     let store = load_accounts().map_err(|e| e.to_string())?;
     let total_accounts = store.accounts.len();
     let concurrency = total_accounts.min(10).max(1);

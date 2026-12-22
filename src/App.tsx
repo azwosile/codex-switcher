@@ -23,8 +23,7 @@ import {
   DEGRADATION_CHECK_STARTED_EVENT,
   DEGRADATION_STATE_CHANGED_EVENT,
   INITIAL_DEGRADATION_MONITOR_STATE,
-  describeSafetyBufferingProbe,
-  describeWavProbe,
+  describeDegradationEvidence,
   formatDegradationClockTime,
   formatDegradationTooltip,
   type DegradationAlertPayload,
@@ -1304,7 +1303,7 @@ function App() {
 
   useEffect(() => {
     // The desktop app hands auto warm-up to the native scheduler.
-    if (isTauriRuntime()) return;
+    if (isTauriRuntime() || quietActiveOnly) return;
     if (!autoWarmupAllEnabled && autoWarmupAccountIds.size === 0) return;
 
     const checkAutoWarmup = () => {
@@ -1333,6 +1332,7 @@ function App() {
     autoWarmupAccountIds.size,
     autoWarmupAllEnabled,
     getDueAutoWarmupForAccount,
+    quietActiveOnly,
     runAutoWarmupForAccount,
   ]);
 
@@ -1369,7 +1369,7 @@ function App() {
   }, [markSuccessfulWarmup, showWarmupToast, warmupAccount]);
 
   useEffect(() => {
-    if (!timedWarmupEnabled || timedWarmupTimes.length === 0) return;
+    if (quietActiveOnly || !timedWarmupEnabled || timedWarmupTimes.length === 0) return;
 
     const checkTimedWarmup = () => {
       if (timedWarmupRunningRef.current) return;
@@ -1407,6 +1407,7 @@ function App() {
 
     return () => window.clearInterval(interval);
   }, [
+    quietActiveOnly,
     timedWarmupEnabled,
     timedWarmupTimes,
     timedWarmupTargetsReady,
@@ -1515,7 +1516,9 @@ function App() {
       const summary = await importFullBackupFile();
       if (!summary) return;
       const accountList = await loadAccounts();
-      await refreshUsage(accountList);
+      if (!quietActiveOnly) {
+        await refreshUsage(accountList);
+      }
       const maskedIds = await loadMaskedAccountIds();
       setMaskedAccounts(new Set(maskedIds));
       showWarmupToast(
@@ -1648,7 +1651,7 @@ function App() {
         writeQuietPollingFallback(next);
         showWarmupToast(
           next
-            ? "已开启防风控静默模式：仅后台轮询当前激活账号"
+            ? "已开启极致防风控静默模式：零后台外发请求 + 禁用三方预热"
             : "已关闭静默模式：恢复全量账号后台轮询"
         );
       } catch (err) {
@@ -1924,7 +1927,7 @@ function App() {
                     }`}
                     title={
                       quietActiveOnly
-                        ? "防风控静默模式已开启：禁止每 60 秒全量扫描全部账号，仅每 2 分钟轮询当前激活账号（备用号仅手动单卡刷新）。点击打开设置"
+                        ? "极致防风控静默模式已开启：零后台外发 HTTP 请求、禁用三方预热，切号纯写本地 auth.json（手动点 ↻ 才按需查单号）。点击打开设置"
                         : "当前为全量多号轮询模式（每 60 秒并发扫描全部账号），同 IP 多号易触发风控。点击打开设置开启静默模式"
                     }
                   >
@@ -1933,7 +1936,7 @@ function App() {
                         quietActiveOnly ? "bg-emerald-500" : "bg-amber-500"
                       }`}
                     />
-                    <span>{quietActiveOnly ? "静默单号" : "全量轮询"}</span>
+                    <span>{quietActiveOnly ? "零后台静默" : "全量轮询"}</span>
                   </button>
                 </div>
               </div>
@@ -1979,13 +1982,19 @@ function App() {
               </button>
               <button
                 onClick={() => void handleWarmupAll()}
-                disabled={isWarmingAll || accounts.length === 0}
-                className={`flex h-10 w-10 items-center justify-center rounded-lg transition-colors disabled:opacity-50 shrink-0 ${
+                disabled={isWarmingAll || accounts.length === 0 || quietActiveOnly}
+                className={`flex h-10 w-10 items-center justify-center rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed shrink-0 ${
                   isWarmingAll
                     ? "bg-amber-100 text-amber-500 dark:bg-amber-900/30 dark:text-amber-300"
                     : "bg-amber-50 text-amber-700 hover:bg-amber-100 dark:bg-amber-900/20 dark:text-amber-300 dark:hover:bg-amber-900/40"
                 }`}
-                title={isWarmingAll ? "Warming up all accounts" : "Warm up all accounts"}
+                title={
+                  quietActiveOnly
+                    ? "静默模式已禁用一键预热全部账号（避免三方 HTTP 并发打 /codex/responses 触发降智）"
+                    : isWarmingAll
+                      ? "Warming up all accounts"
+                      : "Warm up all accounts"
+                }
               >
                 <span className={isWarmingAll ? "animate-pulse" : ""}>⚡</span>
               </button>
@@ -2007,10 +2016,10 @@ function App() {
                 }`}
                 title={
                   isCheckingActiveDegradation
-                    ? "正在检测当前账号 Astra 是否降智..."
+                    ? "正在调用本机官方 codex.exe app-server 原生音频检测..."
                     : activeDegradation
-                      ? `${formatDegradationTooltip(activeDegradation)}\n\n点击立即重新检测当前激活账号`
-                      : "一键检测当前激活账号是否降智（0.2s 静音 WAV + 安全缓冲头/SSE）"
+                      ? `${formatDegradationTooltip(activeDegradation)}\n\n点击重新检测当前激活账号`
+                      : "调用本机官方 codex.exe app-server 原生音频通道检测当前激活账号（0.25s 柔和 localAudio，临时会话不留记录，零三方 HTTP）"
                 }
               >
                 <span
@@ -2045,7 +2054,7 @@ function App() {
                     ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300 dark:hover:bg-emerald-900/45"
                     : "border-gray-200 bg-gray-100 text-gray-600 hover:bg-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
                 }`}
-                title={`每 ${degradationState.intervalMinutes} 分钟自动检测当前激活账号（静音 WAV + 安全缓冲头/SSE），检测到降智弹出告警且不强行切号`}
+                title={`每 ${degradationState.intervalMinutes} 分钟调用本机官方 codex.exe app-server 原生音频通道检测当前激活账号（0.25s 柔和 localAudio，零三方 HTTP），发现降智弹出告警且不强行切号`}
               >
                 <span
                   className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
@@ -2309,7 +2318,7 @@ function App() {
                   </span>
                 </div>
                 <p className="text-xs text-red-800/90 dark:text-red-200/90">
-                  ① 静音 WAV：{describeWavProbe(activeDegradation)} · ② 安全缓冲：{describeSafetyBufferingProbe(activeDegradation)}
+                  {describeDegradationEvidence(activeDegradation)}
                 </p>
                 <p className="text-xs text-red-700/80 dark:text-red-300/80">
                   本次仅告警提示，未自动切号以免打断运行中的 Codex 任务。建议确认后手动切换到其他满血账号。

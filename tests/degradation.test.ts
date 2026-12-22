@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  describeDegradationEvidence,
   describeSafetyBufferingProbe,
   describeWavProbe,
   formatDegradationRelativeTime,
@@ -9,10 +10,60 @@ import {
 } from "../src/lib/degradation.ts";
 import type { DegradationCheckResult } from "../src/types/index.ts";
 
-function makeResult(overrides: Partial<DegradationCheckResult> = {}): DegradationCheckResult {
+function makeAudioResult(overrides: Partial<DegradationCheckResult> = {}): DegradationCheckResult {
   return {
     accountId: "acc-1",
     accountName: "test@example.com",
+    status: "healthy",
+    checkedAtMs: 1_800_000_000_000,
+    elapsedMs: 3200,
+    model: "gpt-6.3-astra",
+    probeMethod: "official_codex_app_server_audio",
+    cliReplyPreview: "OK",
+    memeMatched: null,
+    cliPath: "codex.exe",
+    wavHttpStatus: null,
+    audioSupported: true,
+    wavError: null,
+    safetyBufferingHeaderEnabled: null,
+    safetyBufferingFasterModel: null,
+    sseHasSafetyBuffering: null,
+    sseSafetyBufferingValue: null,
+    activeLimit: null,
+    responseModel: "gpt-6.3-astra",
+    summary: "满血 gpt-6.3-astra（官方原生音频通道）：支持 localAudio 输入，回复「OK」",
+    error: null,
+    ...overrides,
+  };
+}
+
+test("describes official app-server native audio healthy evidence cleanly", () => {
+  const res = makeAudioResult();
+  assert.equal(getDegradationBadgeMeta(res, false).label, "Astra 满血");
+  assert.match(describeDegradationEvidence(res), /官方原生音频通道 · 支持 localAudio 输入/);
+  const tooltip = formatDegradationTooltip(res);
+  assert.match(tooltip, /app-server 原生音频（零三方 HTTP）/);
+  assert.match(tooltip, /支持 localAudio 音频输入/);
+});
+
+test("describes official app-server native audio degraded evidence accurately", () => {
+  const res = makeAudioResult({
+    status: "degraded",
+    audioSupported: false,
+    cliReplyPreview: null,
+    wavError: "Audio input is not supported by this model.",
+    summary: "已降智（官方原生音频通道）：模型拒绝音频输入 (Audio input is not supported)",
+  });
+  assert.equal(getDegradationBadgeMeta(res, false).label, "疑似降智");
+  assert.equal(getDegradationBadgeMeta(res, true).label, "检测中…");
+  assert.match(describeDegradationEvidence(res), /拒绝音频输入/);
+  assert.match(describeDegradationEvidence(res), /Audio input is not supported/);
+});
+
+test("remains backward-compatible with legacy cached WAV results", () => {
+  const legacy: DegradationCheckResult = {
+    accountId: "acc-legacy",
+    accountName: "legacy@example.com",
     status: "healthy",
     checkedAtMs: 1_800_000_000_000,
     elapsedMs: 2450,
@@ -26,41 +77,12 @@ function makeResult(overrides: Partial<DegradationCheckResult> = {}): Degradatio
     sseSafetyBufferingValue: false,
     activeLimit: "premium",
     responseModel: "gpt-6.3-astra",
-    summary: "满血 gpt-6.3-astra：WAV 音频支持正常，安全缓冲头与 SSE 首帧完整",
+    summary: "legacy",
     error: null,
-    ...overrides,
   };
-}
-
-test("describes healthy two-probe evidence cleanly", () => {
-  const res = makeResult();
-  assert.equal(describeWavProbe(res), "HTTP 200 支持音频");
-  assert.equal(
-    describeSafetyBufferingProbe(res),
-    "Header=true (gpt-6-luna) · SSE=false"
-  );
-  assert.equal(getDegradationBadgeMeta(res, false).label, "Astra 满血");
-  const tooltip = formatDegradationTooltip(res);
-  assert.match(tooltip, /HTTP 200 支持音频/);
-  assert.match(tooltip, /gpt-6-luna/);
-});
-
-test("describes degraded evidence and badge state accurately", () => {
-  const res = makeResult({
-    status: "degraded",
-    wavHttpStatus: 400,
-    audioSupported: false,
-    wavError: "Audio input is not supported by this model.",
-    safetyBufferingHeaderEnabled: false,
-    safetyBufferingFasterModel: null,
-    sseHasSafetyBuffering: false,
-    sseSafetyBufferingValue: null,
-    summary: "已降智：WAV 音频被拒，且安全缓冲响应头与 SSE safety_buffering 字段均缺失",
-  });
-  assert.equal(describeWavProbe(res), "HTTP 400 不支持音频");
-  assert.equal(describeSafetyBufferingProbe(res), "Header 缺失 · SSE 缺失");
-  assert.equal(getDegradationBadgeMeta(res, false).label, "疑似降智");
-  assert.equal(getDegradationBadgeMeta(res, true).label, "检测中…");
+  assert.equal(describeWavProbe(legacy), "HTTP 200 支持音频");
+  assert.equal(describeSafetyBufferingProbe(legacy), "Header=true (gpt-6-luna) · SSE=false");
+  assert.match(describeDegradationEvidence(legacy), /旧版记录/);
 });
 
 test("formats relative check timestamps in Chinese", () => {
